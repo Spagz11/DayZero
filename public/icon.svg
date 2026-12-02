@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#161814"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#3b3f35" stroke-width="18"/>
+  <path d="M256 92v70M256 350v70M92 256h70M350 256h70" stroke="#3b3f35" stroke-width="18" stroke-linecap="round"/>
+  <text x="256" y="296" text-anchor="middle" font-family="Oswald, Impact, sans-serif" font-weight="700" font-size="124" fill="#e8e2d0">D<tspan fill="#b3412f">Z</tspan></text>
+</svg>

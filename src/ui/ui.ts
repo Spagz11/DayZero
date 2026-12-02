@@ -1,0 +1,184 @@
+// HUD, survivor panel, survivor list, event log.
+
+import { ITEM_BY_ID, itemName } from '../loot/items';
+import type { LogEntry, Sim } from '../sim/sim';
+import { fmtDuration } from '../sim/sim';
+import { archetypeDesc, fullName, Survivor } from '../sim/survivor';
+import { clockString, dayOf, weatherLabel } from '../sim/time';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+export type SheetMode = 'none' | 'survivor' | 'list' | 'log';
+
+export class UI {
+  mode: SheetMode = 'none';
+  selected = -1;
+  follow = true;
+  logFilter: LogEntry['kind'] | 'all' = 'all';
+  logOnlySelected = false;
+  onSelect?: (id: number) => void;
+  private lastSheet = '';
+
+  constructor(private sim: Sim) {
+    $('sheet-close').onclick = () => this.close();
+    $('btn-survivors').onclick = () => this.open(this.mode === 'list' ? 'none' : 'list');
+    $('btn-log').onclick = () => this.open(this.mode === 'log' ? 'none' : 'log');
+    $('speed').onclick = () => {
+      const speeds = [1, 2, 4, 8];
+      sim.speed = speeds[(speeds.indexOf(sim.speed) + 1) % speeds.length];
+      $('speed').textContent = `${sim.speed}×`;
+      $('speed').classList.toggle('on', sim.speed > 1);
+    };
+    $('sheet-body').addEventListener('click', (e) => {
+      const t = (e.target as HTMLElement).closest('[data-act]') as HTMLElement | null;
+      if (!t) return;
+      const act = t.dataset.act!;
+      if (act === 'select') this.select(+t.dataset.id!);
+      if (act === 'filter') { this.logFilter = t.dataset.f as typeof this.logFilter; this.render(true); }
+      if (act === 'only') { this.logOnlySelected = !this.logOnlySelected; this.render(true); }
+      if (act === 'logfor') { this.logOnlySelected = true; this.open('log'); }
+      if (act === 'back') this.open('survivor');
+    });
+  }
+
+  select(id: number) {
+    this.selected = id;
+    this.follow = true;
+    this.onSelect?.(id);
+    this.open(id >= 0 ? 'survivor' : 'none');
+  }
+
+  open(mode: SheetMode) {
+    this.mode = mode;
+    $('sheet').classList.toggle('hidden', mode === 'none');
+    this.lastSheet = '';
+    this.render(true);
+    if (mode === 'log') $('sheet-body').scrollTop = 0;
+  }
+
+  close() {
+    if (this.mode === 'survivor') this.selected = -1;
+    this.open('none');
+  }
+
+  toast(html: string, ms = 5000) {
+    const t = $('toast');
+    t.innerHTML = html;
+    t.classList.remove('hidden');
+    clearTimeout((t as any)._h);
+    (t as any)._h = setTimeout(() => t.classList.add('hidden'), ms);
+  }
+
+  hud() {
+    const sim = this.sim;
+    $('clock-time').textContent = `DAY ${dayOf(sim.gameTime)} · ${clockString(sim.gameTime)}`;
+    const dark = sim.dark;
+    const phase = dark > 0.95 ? 'Night' : dark > 0.05 ? (clockString(sim.gameTime) < '12' ? 'Dawn' : 'Dusk') : 'Day';
+    $('clock-weather').textContent = `${phase} · ${weatherLabel(sim.weather)}`;
+    $('alive').textContent = `${sim.survivors.filter((s) => s.alive).length} alive`;
+  }
+
+  render(force = false) {
+    const body = $('sheet-body');
+    let title = '', html = '';
+    if (this.mode === 'survivor') {
+      const s = this.sim.survivors[this.selected];
+      if (!s) { this.open('none'); return; }
+      title = fullName(s);
+      html = this.survivorHtml(s);
+    } else if (this.mode === 'list') {
+      title = 'Survivors';
+      html = this.listHtml();
+    } else if (this.mode === 'log') {
+      title = 'Admin Log';
+      html = this.logHtml();
+    }
+    if (!force && html === this.lastSheet) return;
+    this.lastSheet = html;
+    $('sheet-title').textContent = title;
+    const st = body.scrollTop;
+    body.innerHTML = html;
+    body.scrollTop = st;
+  }
+
+  private survivorHtml(s: Survivor) {
+    const sim = this.sim;
+    const bar = (label: string, v: number, color: string) =>
+      `<span>${label}</span><div class="bar"><i style="width:${Math.max(0, Math.min(100, v))}%;background:${color}"></i></div><span>${Math.round(v)}</span>`;
+    const activity = !s.alive ? 'Dead. Waiting to wash up on the coast…' : s.busyLabel && sim.now < s.busyUntil ? s.busyLabel : s.goal?.label ?? 'Standing still';
+    const inv = new Map<string, number>();
+    for (const it of s.inv) inv.set(it.id, (inv.get(it.id) ?? 0) + 1);
+    const invHtml = [...inv.entries()]
+      .sort((a, b) => (ITEM_BY_ID[b[0]]?.rarity ?? 0) - (ITEM_BY_ID[a[0]]?.rarity ?? 0))
+      .map(([id, n]) => `<span class="tag">${itemName(id)}${n > 1 ? ` ×${n}` : ''}</span>`).join('') || '<span class="sub">Nothing</span>';
+    const T = s.traits;
+    const traits = [
+      ['Cautious', T.caution], ['Social', T.sociability], ['Greedy', T.greed], ['Brave', T.bravery], ['Honest', T.honesty], ['Generous', T.generosity],
+    ].map(([n, v]) => bar(n as string, (v as number) * 100, '#8b8670')).join('');
+    const people = Object.entries(s.mem.people)
+      .sort((a, b) => b[1].lastT - a[1].lastT)
+      .slice(0, 8)
+      .map(([id, m]) => {
+        const o = sim.survivors[+id];
+        const name = m.knowsName ? o.first : `Stranger <span class="sub">(${o.first})</span>`;
+        const cls = m.trust > 0.25 ? 'good' : m.trust < -0.2 ? 'bad' : '';
+        const rel = m.trust > 0.5 ? 'trusts' : m.trust > 0.15 ? 'likes' : m.trust < -0.35 ? 'hates' : m.trust < -0.1 ? 'distrusts' : m.met ? 'met' : 'has seen';
+        return `<div class="row tap" data-act="select" data-id="${o.id}"><span>${name}</span><span class="tag ${cls}">${rel}</span></div>`;
+      }).join('') || '<span class="sub">Nobody yet.</span>';
+    const searched = Object.values(s.mem.buildings).filter((v) => v >= 0).length;
+    const known = Object.keys(s.mem.buildings).length;
+    const deaths = s.mem.deaths.slice(-4).reverse().map((d) => `<div class="row"><span>${d.cause}</span><span class="sub">${sim.placeName(d.x, d.y)}</span></div>`).join('');
+    const avoid = s.mem.avoid.filter((a) => a.until > sim.gameTime).map((a) => `<span class="tag bad">${sim.placeName(a.x, a.y)}: ${a.why}</span>`).join('');
+    const alive = s.alive ? fmtDuration(sim.gameTime - s.lifeStart) : '—';
+    return `
+      <div class="kicker">${s.archetype} · Life #${s.lives}</div>
+      <div class="sub">${archetypeDesc(s.archetype)}</div>
+      <div class="activity">${esc(activity)}</div>
+      ${s.thought ? `<div class="thought">“${esc(s.thought)}”</div>` : ''}
+      <div class="section"><h4>Condition</h4><div class="bars">
+        ${bar('Health', s.health, '#b3412f')}${bar('Water', s.water, '#5a86a8')}${bar('Food', s.food, '#b08a3e')}${bar('Energy', s.energy, '#7f9a52')}
+      </div><div class="sub" style="margin-top:6px">Alive for ${alive} · ${s.pace} · ${s.light ? 'flashlight on' : 'no light'}</div></div>
+      <div class="section"><h4>Inventory</h4><div class="tags">${invHtml}</div></div>
+      <div class="section"><h4>People</h4>${people}</div>
+      <div class="section"><h4>What they know</h4>
+        <div class="sub">${known} buildings spotted, ${searched} searched · ${s.mem.water.length} water pumps/wells known · ${Object.keys(s.mem.settlements).length} places visited</div>
+        ${avoid ? `<div class="tags" style="margin-top:6px">${avoid}</div>` : ''}
+      </div>
+      ${deaths ? `<div class="section"><h4>Past deaths</h4>${deaths}</div>` : ''}
+      <div class="section"><h4>Personality</h4><div class="bars">${traits}</div></div>
+      <div class="btn-row"><button class="btn" data-act="logfor">Show ${esc(s.first)}'s log</button></div>`;
+  }
+
+  private listHtml() {
+    const sim = this.sim;
+    const list = [...sim.survivors].sort((a, b) => Number(b.alive) - Number(a.alive) || (a.lifeStart - b.lifeStart));
+    return list.map((s) => {
+      const act = s.alive ? (s.busyLabel && sim.now < s.busyUntil ? s.busyLabel : s.goal?.label ?? 'Idle') : 'Dead';
+      return `<div class="row tap ${s.alive ? '' : 'dead'}" data-act="select" data-id="${s.id}">
+        <div><div><b>${esc(fullName(s))}</b> <span class="sub">${s.archetype}</span></div><div class="sub">${esc(act)}</div></div>
+        <div class="sub" style="text-align:right">${s.alive ? fmtDuration(sim.gameTime - s.lifeStart) : '—'}<br>life #${s.lives}</div>
+      </div>`;
+    }).join('');
+  }
+
+  private logHtml() {
+    const sim = this.sim;
+    const sel = this.selected >= 0 ? sim.survivors[this.selected] : null;
+    const f = this.logFilter;
+    const chips = (['all', 'talk', 'event', 'loot', 'death'] as const)
+      .map((k) => `<button class="chip ${f === k ? 'on' : ''}" data-act="filter" data-f="${k}">${k === 'all' ? 'All' : k === 'talk' ? 'Talk' : k === 'event' ? 'Events' : k === 'loot' ? 'Loot' : 'Deaths'}</button>`).join('');
+    const only = sel ? `<button class="chip ${this.logOnlySelected ? 'on' : ''}" data-act="only">Only ${esc(sel.first)}</button>` : '';
+    const out: string[] = [];
+    for (let i = sim.log.length - 1; i >= 0 && out.length < 250; i--) {
+      const e = sim.log[i];
+      if (f !== 'all' && e.kind !== f && !(f === 'event' && e.kind === 'system')) continue;
+      if (sel && this.logOnlySelected && !e.who.includes(sel.id)) continue;
+      out.push(`<div class="log-entry ${e.kind}"><span class="t">D${dayOf(e.t)} ${clockString(e.t)}</span>${esc(e.text)}</div>`);
+    }
+    return `<div class="log-filters">${chips}${only}</div>${out.join('') || '<div class="sub">Nothing yet.</div>'}`;
+  }
+}
+
+export function esc(s: string) {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}

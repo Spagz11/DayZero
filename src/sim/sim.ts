@@ -1,0 +1,1407 @@
+// The world simulation: survivors perceive, believe, decide and act.
+// Nothing here forces two survivors to interact. Every interaction starts because a
+// survivor noticed someone (sight / hearing) and chose to do something about it.
+
+import { MAP_TILES, NAV_CELL, NAV_GRID, SURVIVOR_COUNT, TILE, TIME_SCALE } from '../config';
+import { ITEM_BY_ID, itemName } from '../loot/items';
+import { spawnLoot } from '../loot/spawn';
+import type { AdminConfig } from '../loot/zones';
+import { Rng, clamp } from '../rng';
+import { heightAt, lineOfSight, tileIndexAt } from '../world/los';
+import { GridAStar } from '../world/path';
+import { Building, Ground, LootItem, Settlement, Tree, WorldData } from '../world/types';
+import { Tone, line, thought } from './dialogue';
+import { FIRST_NAMES, SURNAMES, surnameFor } from './names';
+import {
+  ARCHETYPES, Goal, GoalKind, PersonMemory, Survivor, emptyMemory, fullName, makeTraits, routeFor,
+} from './survivor';
+import { GAME_DAY, WeatherState, darkness, moonLight, newWeather, updateWeather } from './time';
+
+export interface LogEntry {
+  t: number; // game time
+  kind: 'talk' | 'event' | 'loot' | 'death' | 'system';
+  who: number[];
+  text: string;
+}
+
+export interface Body {
+  id: number;
+  survivor: number;
+  name: string;
+  x: number;
+  y: number;
+  t: number;
+  inv: LootItem[];
+}
+
+interface Sound {
+  x: number;
+  y: number;
+  r: number;
+  kind: 'speech' | 'door' | 'shout';
+  src: number;
+  at: number;
+}
+
+interface ConvoLine {
+  who: number;
+  text: string;
+  fx?: () => void;
+}
+
+interface Convo {
+  id: number;
+  a: number;
+  b: number;
+  lines: ConvoLine[];
+  i: number;
+  nextAt: number;
+}
+
+const TYPE_VALUE: Record<string, number> = {
+  house: 1.1, woodHouse: 1, apartment: 1.6, shop: 1.4, police: 2.4, clinic: 2.2, church: 0.7,
+  shed: 0.6, barn: 0.8, silo: 0.3, tractorShed: 0.8, warehouse: 1.3, factory: 1.2, garage: 0.9,
+  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1,
+};
+
+const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
+
+export class Sim {
+  world: WorldData;
+  admin: AdminConfig;
+  survivors: Survivor[] = [];
+  bodies: Body[] = [];
+  log: LogEntry[] = [];
+  gameTime = 7 * 3600; // Day 1, 07:00
+  now = 0; // simulation clock in ms (advances with speed)
+  speed = 1;
+  weather: WeatherState = newWeather();
+  rng = new Rng((Date.now() & 0x7fffffff) ^ 0x2545f491);
+  private nav = new GridAStar(NAV_GRID, NAV_GRID);
+  private convos = new Map<number, Convo>();
+  private sounds: Sound[] = [];
+  private nextConvo = 1;
+  private nextBody = 1;
+  private spawnPoints: { x: number; y: number }[] = [];
+  private bGrid = new Map<number, number[]>();
+  private respawnCheckAt = 0;
+  onLog?: (e: LogEntry) => void;
+
+  constructor(world: WorldData, admin: AdminConfig) {
+    this.world = world;
+    this.admin = admin;
+    for (const b of world.buildings) {
+      const k = this.gridKey((b.tx + b.tw / 2) * TILE, (b.ty + b.th / 2) * TILE);
+      if (!this.bGrid.has(k)) this.bGrid.set(k, []);
+      this.bGrid.get(k)!.push(b.id);
+    }
+    this.findSpawnPoints();
+  }
+
+  // ---------------------------------------------------------------- setup
+
+  private gridKey(x: number, y: number) {
+    return Math.floor(x / 128) * 1000 + Math.floor(y / 128);
+  }
+
+  buildingsNear(x: number, y: number, r: number): Building[] {
+    const out: Building[] = [];
+    const c0x = Math.floor((x - r) / 128), c1x = Math.floor((x + r) / 128);
+    const c0y = Math.floor((y - r) / 128), c1y = Math.floor((y + r) / 128);
+    for (let cx = c0x; cx <= c1x; cx++) for (let cy = c0y; cy <= c1y; cy++) {
+      const ids = this.bGrid.get(cx * 1000 + cy);
+      if (!ids) continue;
+      for (const id of ids) {
+        const b = this.world.buildings[id];
+        const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+        if (Math.hypot(bx - x, by - y) <= r) out.push(b);
+      }
+    }
+    return out;
+  }
+
+  private findSpawnPoints() {
+    const w = this.world, N = MAP_TILES;
+    const r = new Rng(w.seed + 99);
+    for (let k = 0; k < 60000 && this.spawnPoints.length < 120; k++) {
+      const x = r.int(0, N - 1), y = r.int(0, N - 1);
+      if (y < N * 0.7 && x < N * 0.7) continue;
+      const g = w.ground[y * N + x];
+      if (g !== Ground.Beach && g !== Ground.Grass) continue;
+      let sea = false;
+      for (let o = -8; o <= 8 && !sea; o += 2) for (let p = -8; p <= 8; p += 2) {
+        const xx = x + o, yy = y + p;
+        if (xx >= 0 && yy >= 0 && xx < N && yy < N && w.ground[yy * N + xx] === Ground.Sea) { sea = true; break; }
+      }
+      if (sea) this.spawnPoints.push({ x: (x + 0.5) * TILE, y: (y + 0.5) * TILE });
+    }
+    if (!this.spawnPoints.length) this.spawnPoints.push({ x: N * TILE * 0.5, y: N * TILE * 0.8 });
+  }
+
+  populate(count = SURVIVOR_COUNT) {
+    const usedNames = new Set<string>();
+    for (let i = 0; i < count; i++) {
+      let first = '', last = '';
+      do {
+        first = this.rng.pick(FIRST_NAMES);
+        last = surnameFor(first, this.rng.pick(SURNAMES));
+      } while (usedNames.has(first) && usedNames.size < FIRST_NAMES.length);
+      usedNames.add(first);
+      const archetype = ARCHETYPES[i % ARCHETYPES.length];
+      const s: Survivor = {
+        id: i, first, last, archetype, traits: makeTraits(this.rng, archetype), route: routeFor(archetype),
+        alive: true, respawnAt: 0, x: 0, y: 0, heading: 0, speed: 0, pace: 'still',
+        health: 100, food: 70, water: 70, energy: 90, inv: [], goal: null, path: [], pathI: 0,
+        busyUntil: 0, busyLabel: '', thought: '', thoughtAt: 0, lines: [], mem: emptyMemory(), aware: {},
+        convo: 0, lives: 1, lifeStart: this.gameTime, totalTime: 0, light: false,
+        nextThink: this.rng.range(0, 2000), nextPerceive: this.rng.range(0, 500), stuck: 0, lastX: 0, lastY: 0, needPath: false,
+      };
+      this.placeAtSpawn(s);
+      // stagger starting needs so they don't all behave identically
+      s.food = this.rng.range(45, 85);
+      s.water = this.rng.range(40, 85);
+      s.energy = this.rng.range(60, 100);
+      this.survivors.push(s);
+    }
+    this.addLog('system', [], `${count} survivors have washed up on the coast of Kostrova Oblast.`);
+  }
+
+  private placeAtSpawn(s: Survivor) {
+    const p = this.rng.pick(this.spawnPoints);
+    s.x = p.x + this.rng.range(-6, 6);
+    s.y = p.y + this.rng.range(-6, 6);
+    s.lastX = s.x;
+    s.lastY = s.y;
+    s.inv = [{ id: 'rag', cond: 1 }];
+    if (this.rng.chance(0.4)) s.inv.push({ id: this.rng.pick(['apple', 'soda', 'crackers']), cond: 1 });
+    if (this.rng.chance(0.15)) s.inv.push({ id: 'flare', cond: 1 });
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  get dark() {
+    return darkness(this.gameTime);
+  }
+
+  nearestSettlement(x: number, y: number): { s: Settlement; i: number; d: number } {
+    let best = 0, bd = Infinity;
+    this.world.settlements.forEach((s, i) => {
+      const d = Math.hypot(s.x - x, s.y - y);
+      if (d < bd) { bd = d; best = i; }
+    });
+    return { s: this.world.settlements[best], i: best, d: bd };
+  }
+
+  placeName(x: number, y: number) {
+    const { s, d } = this.nearestSettlement(x, y);
+    if (d < s.r * 1.2) return s.name;
+    const dir = compass(s.x, s.y, x, y);
+    const g = this.world.ground[tileIndexAt(x, y)];
+    const what = g === Ground.Forest ? 'the woods' : g === Ground.Field ? 'the fields' : g === Ground.Beach ? 'the shore' : 'the hills';
+    return `${what} ${dir} of ${s.name}`;
+  }
+
+  private settlementOf(x: number, y: number) {
+    const n = this.nearestSettlement(x, y);
+    return n.d < n.s.r ? n.i : -1;
+  }
+
+  private addLog(kind: LogEntry['kind'], who: number[], text: string) {
+    const e: LogEntry = { t: this.gameTime, kind, who, text };
+    this.log.push(e);
+    if (this.log.length > 1500) this.log.splice(0, this.log.length - 1500);
+    this.onLog?.(e);
+  }
+
+  private think(s: Survivor, text: string) {
+    s.thought = text;
+    s.thoughtAt = this.now;
+  }
+
+  speak(s: Survivor, text: string, loud = false) {
+    s.lines.push({ text, at: this.now });
+    if (s.lines.length > 5) s.lines.shift();
+    this.addLog('talk', [s.id], `${s.first}: "${text}"`);
+    this.sounds.push({ x: s.x, y: s.y, r: loud ? 90 : 40, kind: loud ? 'shout' : 'speech', src: s.id, at: this.now });
+  }
+
+  private carryCap(s: Survivor) {
+    let cap = 6;
+    for (const it of s.inv) cap += ITEM_BY_ID[it.id]?.capacity ?? 0;
+    return cap;
+  }
+  private carried(s: Survivor) {
+    return s.inv.reduce((a, it) => a + (ITEM_BY_ID[it.id]?.kg ?? 0), 0);
+  }
+  private has(s: Survivor, pred: (id: string) => boolean) {
+    return s.inv.some((i) => pred(i.id));
+  }
+  private count(s: Survivor, cat: string) {
+    return s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === cat && !(ITEM_BY_ID[i.id]?.refillWater && i.cond <= 0)).length;
+  }
+  gearScore(s: Survivor) {
+    let g = 0;
+    for (const it of s.inv) {
+      const d = ITEM_BY_ID[it.id];
+      if (!d) continue;
+      if (d.cat === 'weapon') g += 3 + d.rarity;
+      else if (d.cat === 'backpack') g += (d.capacity ?? 0) / 6;
+      else if (d.cat === 'clothing') g += 0.5 + d.rarity * 0.5;
+      else g += 0.15;
+    }
+    return g;
+  }
+  /** What another survivor can see of you: weapons, big backpacks, armour. */
+  private visibleThreat(o: Survivor) {
+    let t = 0;
+    for (const it of o.inv) {
+      const d = ITEM_BY_ID[it.id];
+      if (!d) continue;
+      if (d.cat === 'weapon') t = Math.max(t, 0.5 + d.rarity * 0.15);
+      if (d.id === 'helmet' || d.id === 'platecarrier' || d.id === 'gorka') t += 0.15;
+    }
+    return clamp(t, 0, 1);
+  }
+  private personMem(s: Survivor, o: Survivor): PersonMemory {
+    let m = s.mem.people[o.id];
+    if (!m) {
+      m = { trust: 0, met: 0, seen: 0, lastX: o.x, lastY: o.y, lastT: this.gameTime, knowsName: false, lastEncounterReal: -1e9, note: '' };
+      s.mem.people[o.id] = m;
+    }
+    return m;
+  }
+  private callName(s: Survivor, o: Survivor) {
+    return s.mem.people[o.id]?.knowsName ? o.first : 'the stranger';
+  }
+
+  // ---------------------------------------------------------------- main update
+
+  update(dtReal: number) {
+    const total = Math.min(dtReal, 0.25) * this.speed;
+    let left = total;
+    while (left > 1e-6) {
+      const dt = Math.min(left, 0.1);
+      left -= dt;
+      this.step(dt);
+    }
+  }
+
+  private step(dt: number) {
+    this.now += dt * 1000;
+    const dtGame = dt * TIME_SCALE;
+    this.gameTime += dtGame;
+    updateWeather(this.weather, dtGame, this.rng);
+
+    this.sounds = this.sounds.filter((x) => this.now - x.at < 600);
+    let paths = 0;
+    for (const s of this.survivors) {
+      if (!s.alive) {
+        if (this.now >= s.respawnAt) this.respawn(s);
+        continue;
+      }
+      this.vitals(s, dt);
+      if (!s.alive) continue;
+      if (this.now >= s.nextPerceive) {
+        s.nextPerceive = this.now + 500;
+        this.perceive(s, 0.5);
+      }
+      if (this.now >= s.nextThink && !s.convo) {
+        s.nextThink = this.now + 1500 + this.rng.range(0, 800);
+        this.decide(s);
+      }
+      if (s.needPath && paths < 2) {
+        paths++;
+        this.computePath(s);
+      }
+      this.act(s, dt);
+    }
+    for (const c of [...this.convos.values()]) this.runConvo(c);
+    for (const b of this.bodies) if (this.gameTime - b.t > GAME_DAY * 1.5) b.inv = [];
+    this.bodies = this.bodies.filter((b) => this.gameTime - b.t < GAME_DAY * 2);
+
+    if (this.now >= this.respawnCheckAt) {
+      this.respawnCheckAt = this.now + 20000;
+      this.respawnLoot();
+    }
+  }
+
+  private respawnLoot() {
+    const minGame = this.admin.respawnMinutes * 60 * TIME_SCALE;
+    for (const b of this.world.buildings) {
+      if (b.loot.length > 0 || b.lastSearched < 0) continue;
+      if (this.gameTime - b.lastSearched < minGame) continue;
+      if (this.survivors.some((s) => s.alive && Math.hypot(s.x - (b.tx + b.tw / 2) * TILE, s.y - (b.ty + b.th / 2) * TILE) < 120)) continue;
+      spawnLoot(this.world, b, this.admin, this.rng, this.gameTime);
+      b.doorOpen = false;
+      b.lastSearched = -1;
+    }
+  }
+
+  // ---------------------------------------------------------------- vitals
+
+  private vitals(s: Survivor, dt: number) {
+    const exert = s.pace === 'sprint' ? 2.2 : s.pace === 'jog' ? 1.4 : 1;
+    const rain = this.weather.rain;
+    s.water -= dt * (100 / (45 * 60)) * exert;
+    s.food -= dt * (100 / (75 * 60)) * (1 + (exert - 1) * 0.5) * (1 + rain * 0.2);
+    if (s.busyLabel === 'Sleeping' && this.now < s.busyUntil) s.energy += dt * 0.14;
+    else s.energy -= dt * (100 / (160 * 60)) * (s.pace === 'sprint' ? 3 : 1);
+    s.water = clamp(s.water, 0, 100);
+    s.food = clamp(s.food, 0, 100);
+    s.energy = clamp(s.energy, 0, 100);
+    if (s.water <= 0 || s.food <= 0) s.health -= dt * 0.35 * ((s.water <= 0 ? 1 : 0) + (s.food <= 0 ? 0.6 : 0));
+    else if (s.food > 50 && s.water > 50) s.health = Math.min(100, s.health + dt * 0.04);
+    if (s.energy <= 0) s.health -= dt * 0.05;
+    if (s.health <= 0) this.die(s, s.water <= 0 ? 'thirst' : s.food <= 0 ? 'starvation' : 'exhaustion');
+  }
+
+  private die(s: Survivor, cause: string) {
+    s.alive = false;
+    s.health = 0;
+    this.endConvo(s);
+    const place = this.placeName(s.x, s.y);
+    this.bodies.push({ id: this.nextBody++, survivor: s.id, name: fullName(s), x: s.x, y: s.y, t: this.gameTime, inv: s.inv });
+    s.inv = [];
+    s.mem.deaths.push({ x: s.x, y: s.y, t: this.gameTime, cause, settlement: this.settlementOf(s.x, s.y) });
+    s.totalTime += this.gameTime - s.lifeStart;
+    s.respawnAt = this.now + 20000;
+    s.goal = null;
+    s.path = [];
+    s.lines = [];
+    this.addLog('death', [s.id], `${fullName(s)} died of ${cause} in ${place} after ${fmtDuration(this.gameTime - s.lifeStart)}.`);
+  }
+
+  private respawn(s: Survivor) {
+    s.alive = true;
+    s.health = 100;
+    s.food = 55;
+    s.water = 55;
+    s.energy = 85;
+    s.lives++;
+    s.lifeStart = this.gameTime;
+    s.aware = {};
+    s.busyUntil = 0;
+    s.busyLabel = '';
+    this.placeAtSpawn(s);
+    const d = s.mem.deaths[s.mem.deaths.length - 1];
+    const where = d ? this.placeName(d.x, d.y) : '';
+    this.think(s, d ? `Back on the coast with nothing. Last time it was ${d.cause} near ${where}. Not again.` : 'Where am I?');
+    this.addLog('event', [s.id], `${fullName(s)} wakes up on the coast near ${this.placeName(s.x, s.y)} (life #${s.lives}).`);
+  }
+
+  // ---------------------------------------------------------------- perception
+
+  private sightRange() {
+    const dark = this.dark;
+    const night = 30 + moonLight(this.gameTime) * 70;
+    let r = 520 * (1 - dark) + night * dark;
+    r *= 1 - this.weather.fog * 0.75;
+    r *= 1 - this.weather.rain * 0.35;
+    return Math.max(18, r);
+  }
+
+  private perceive(s: Survivor, dt: number) {
+    const w = this.world;
+    const range = this.sightRange();
+    const dark = this.dark;
+    const mask = 1 - this.weather.rain * 0.45 - this.weather.wind * 0.2;
+    const eye = s.pace === 'crouch' || s.pace === 'still' && s.goal?.kind === 'hide' ? 1.0 : 1.7;
+    const inSettlement = this.settlementOf(s.x, s.y);
+    if (inSettlement >= 0) s.mem.settlements[inSettlement] = this.gameTime;
+
+    // --- other survivors
+    for (const o of this.survivors) {
+      if (o === s || !o.alive) continue;
+      const d = Math.hypot(o.x - s.x, o.y - s.y);
+      const prev = s.aware[o.id] ?? 0;
+      let gain = 0;
+      const lit = o.light && dark > 0.3;
+      const r = lit ? Math.max(range, 320) : range;
+      if (d < r) {
+        const ang = Math.atan2(o.y - s.y, o.x - s.x);
+        const inFov = Math.abs(angDiff(ang, s.heading)) < 1.1 || d < 10;
+        if (inFov || d < 25) {
+          const th = o.pace === 'crouch' || o.pace === 'still' && o.goal?.kind === 'hide' ? 0.9 : 1.7;
+          const vis = lineOfSight(w, s.x, s.y, eye, o.x, o.y, th);
+          if (vis > 0) {
+            const moving = o.pace === 'still' ? 0.55 : o.pace === 'crouch' ? 0.65 : o.pace === 'sprint' ? 1.25 : 1;
+            const cover = w.tree[tileIndexAt(o.x, o.y)] !== Tree.None ? 0.7 : 1;
+            gain = vis * (1 - d / r) * moving * cover * (inFov ? 2.6 : 0.8) * (lit ? 2 : 1);
+          }
+        }
+      }
+      // hearing footsteps
+      const stepR = (o.pace === 'sprint' ? 45 : o.pace === 'jog' ? 30 : o.pace === 'walk' ? 12 : o.pace === 'crouch' ? 4 : 0) * mask;
+      if (d < stepR) gain += 0.4;
+      let a = prev + gain * dt - (gain === 0 ? 0.25 * dt : 0);
+      a = clamp(a, 0, 1.5);
+      s.aware[o.id] = a;
+      if (a >= 1) {
+        const m = this.personMem(s, o);
+        m.lastX = o.x;
+        m.lastY = o.y;
+        m.lastT = this.gameTime;
+        if (prev < 1) {
+          m.seen++;
+          this.reactToPerson(s, o, gain > 0.4);
+        }
+      }
+    }
+
+    // --- sounds
+    for (const snd of this.sounds) {
+      if (snd.src === s.id) continue;
+      const d = Math.hypot(snd.x - s.x, snd.y - s.y);
+      if (d > snd.r * mask) continue;
+      const o = this.survivors[snd.src];
+      if (snd.kind !== 'door') {
+        // a voice makes you aware of the speaker
+        if ((s.aware[o.id] ?? 0) < 1 && d < snd.r * 0.6 * mask) {
+          s.aware[o.id] = 1;
+          const m = this.personMem(s, o);
+          m.seen++;
+          this.reactToPerson(s, o, false);
+          continue;
+        }
+      }
+      if ((s.aware[snd.src] ?? 0) >= 1) continue;
+      const already = s.mem.beliefs.some((b) => b.kind === 'heard' && this.gameTime - b.t < 120 && Math.hypot(b.x - snd.x, b.y - snd.y) < 40);
+      if (already) continue;
+      const err = d * 0.25;
+      const bx = snd.x + this.rng.range(-err, err), by = snd.y + this.rng.range(-err, err);
+      const what = snd.kind === 'door' ? 'a door' : 'voices';
+      s.mem.beliefs.push({ kind: 'heard', x: bx, y: by, t: this.gameTime, what });
+      this.reactToSound(s, bx, by, what);
+    }
+    s.mem.beliefs = s.mem.beliefs.filter((b) => this.gameTime - b.t < 3600 * 3).slice(-20);
+
+    // --- bodies
+    for (const b of this.bodies) {
+      const d = Math.hypot(b.x - s.x, b.y - s.y);
+      if (d > Math.min(range, 80)) continue;
+      if (s.mem.beliefs.some((x) => x.kind === 'body' && Math.hypot(x.x - b.x, x.y - b.y) < 5)) continue;
+      if (lineOfSight(w, s.x, s.y, eye, b.x, b.y, 0.4) <= 0) continue;
+      s.mem.beliefs.push({ kind: 'body', x: b.x, y: b.y, t: this.gameTime, what: b.name });
+      this.think(s, `A body… ${b.survivor === s.id ? 'wait, that\'s my old gear!' : 'poor soul.'}`);
+      if (b.inv.length && (s.traits.greed > 0.3 || b.survivor === s.id)) {
+        this.setGoal(s, 'lootBody', b.x, b.y, `Searching a body in ${this.placeName(b.x, b.y)}`, 1.2, b.id);
+      }
+    }
+
+    // --- buildings & landmarks (discovery)
+    const look = Math.min(range, 140);
+    const near = this.buildingsNear(s.x, s.y, look);
+    let checks = 0;
+    for (const b of near) {
+      if (s.mem.buildings[b.id] !== undefined) continue;
+      if (checks++ > 10) break;
+      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      if (lineOfSight(w, s.x, s.y, eye, bx, by, 3) > 0.05) s.mem.buildings[b.id] = -1;
+    }
+    for (const p of w.pois) {
+      if (p.kind === 'fuelPump' || s.mem.water.includes(p.id)) continue;
+      const d = Math.hypot(p.x - s.x, p.y - s.y);
+      if (d < Math.min(range, 90) && lineOfSight(w, s.x, s.y, eye, p.x, p.y, 1.2) > 0) {
+        s.mem.water.push(p.id);
+        this.think(s, `A ${p.kind === 'well' ? 'well' : 'water pump'}. Good to know.`);
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = this.rng.range(0, Math.PI * 2), d = this.rng.range(10, Math.min(range, 70));
+      const x = s.x + Math.cos(a) * d, y = s.y + Math.sin(a) * d;
+      const g = w.ground[tileIndexAt(x, y)];
+      if ((g === Ground.River || g === Ground.Lake) && !s.mem.natural.some((n) => Math.hypot(n.x - x, n.y - y) < 150)) {
+        s.mem.natural.push({ x, y });
+        if (s.mem.natural.length > 12) s.mem.natural.shift();
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- reactions (event-driven)
+
+  private reactToPerson(s: Survivor, o: Survivor, sawThem: boolean) {
+    if (s.convo || this.now < s.busyUntil && s.busyLabel === 'Sleeping') return;
+    const m = this.personMem(s, o);
+    if (this.now - m.lastEncounterReal < 60000) return;
+    m.lastEncounterReal = this.now;
+    const T = s.traits;
+    const threat = this.visibleThreat(o);
+    const desperate = (s.water < 25 && this.count(s, 'drink') === 0 ? 0.6 : 0) + (s.food < 20 && this.count(s, 'food') === 0 ? 0.4 : 0);
+    const theyFaceMe = Math.abs(angDiff(Math.atan2(s.y - o.y, s.x - o.x), o.heading)) < 0.7;
+    const theyKnow = (o.aware[s.id] ?? 0) >= 1;
+    const gearEnvy = clamp((this.gearScore(o) - this.gearScore(s)) / 8, 0, 1);
+    const dark = this.dark;
+    const name = m.knowsName ? o.first : 'someone';
+    const n = () => this.rng.range(0, 0.25);
+
+    const scores: Record<'talk' | 'hide' | 'avoid' | 'follow' | 'ignore', number> = {
+      talk: T.sociability * 0.8 + desperate * 0.7 + m.trust * 0.7 - T.caution * 0.5 - threat * 0.5 + (theyKnow ? 0.15 : -0.1) - dark * 0.3 + n(),
+      hide: T.caution * 0.7 + (theyKnow ? -0.4 : 0.25) + threat * 0.3 - T.bravery * 0.2 + n(),
+      avoid: T.caution * 0.5 + threat * 0.6 - T.bravery * 0.3 - m.trust * 0.5 + (theyFaceMe && theyKnow ? 0.2 : 0) + n(),
+      follow: T.greed * 0.5 * gearEnvy + (1 - T.honesty) * 0.3 * gearEnvy + (theyKnow ? -0.5 : 0.1) - T.caution * 0.2 + n(),
+      ignore: 0.25 + T.bravery * 0.15 - T.caution * 0.2 + (s.goal?.kind === 'water' && s.water < 30 ? 0.3 : 0) + n(),
+    };
+    if (m.trust < -0.4) { scores.talk -= 0.6; scores.avoid += 0.4; }
+    let choice: keyof typeof scores = 'ignore';
+    for (const k of Object.keys(scores) as (keyof typeof scores)[]) if (scores[k] > scores[choice]) choice = k;
+
+    const where = this.placeName(o.x, o.y);
+    switch (choice) {
+      case 'talk':
+        this.think(s, m.met ? `${name}! I know them. Let's go say hello.` : desperate > 0 ? 'Maybe they have water. I have to risk it.' : 'Another survivor. Could be a friend…');
+        this.setGoal(s, 'approach', o.x, o.y, `Approaching ${this.callName(s, o)}`, 1.4, o.id);
+        break;
+      case 'hide':
+        this.think(s, theyKnow ? 'I think they saw me. Get down…' : thought(this.rng, 'hide'));
+        this.setGoal(s, 'hide', s.x, s.y, `Hiding from ${this.callName(s, o)}`, 1.3, o.id, this.now + this.rng.range(15000, 40000));
+        break;
+      case 'avoid': {
+        const a = Math.atan2(s.y - o.y, s.x - o.x) + this.rng.range(-0.6, 0.6);
+        const d = this.rng.range(160, 280);
+        const p = this.landNear(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d);
+        this.think(s, threat > 0.4 ? 'They\'re armed. Not worth it. Move.' : `Not today. I'm getting away from ${name}.`);
+        s.mem.avoid.push({ x: o.x, y: o.y, r: 120, until: this.gameTime + 3600, why: `${name} was there` });
+        this.setGoal(s, 'avoid', p.x, p.y, `Avoiding ${this.callName(s, o)}`, 1.3, o.id);
+        break;
+      }
+      case 'follow':
+        this.think(s, `${name} has good gear… let's see where they go.`);
+        this.setGoal(s, 'follow', o.x, o.y, `Shadowing ${this.callName(s, o)}`, 1.25, o.id, this.now + this.rng.range(40000, 100000));
+        this.addLog('event', [s.id, o.id], `${s.first} spots ${o.first} near ${where} and quietly starts following.`);
+        break;
+      default:
+        if (sawThem) this.think(s, `Someone near ${where}. Keep an eye on them.`);
+    }
+  }
+
+  private reactToSound(s: Survivor, x: number, y: number, what: string) {
+    if (s.convo || s.goal && ['approach', 'hide', 'avoid', 'follow'].includes(s.goal.kind)) return;
+    const T = s.traits;
+    this.think(s, `${what === 'voices' ? 'Voices' : 'A door creaked'}… ${compassWord(s.x, s.y, x, y)}.`);
+    const investigate = T.bravery * 0.6 + T.sociability * 0.3 + T.greed * 0.2 + this.rng.range(0, 0.3);
+    const hide = T.caution * 0.8 + this.rng.range(0, 0.3);
+    if (investigate > hide && investigate > 0.55) {
+      this.setGoal(s, 'investigate', x, y, 'Investigating a sound', 1.05, -1, this.now + 60000);
+    } else if (hide > 0.6) {
+      this.setGoal(s, 'hide', s.x, s.y, 'Listening, crouched', 1.05, -1, this.now + this.rng.range(8000, 20000));
+    }
+  }
+
+  // ---------------------------------------------------------------- decisions
+
+  private setGoal(s: Survivor, kind: GoalKind, x: number, y: number, label: string, score: number, target = -1, until?: number) {
+    if (s.goal && s.goal.kind === kind && s.goal.target === target && Math.hypot(s.goal.x - x, s.goal.y - y) < 20) {
+      s.goal.until = until ?? s.goal.until;
+      return;
+    }
+    s.goal = { kind, x, y, label, score, target, since: this.gameTime, until };
+    s.path = [];
+    s.pathI = 0;
+    s.needPath = !['hide', 'idle', 'talk'].includes(kind);
+    s.stuck = 0;
+    if (this.now < s.busyUntil && s.busyLabel !== 'Sleeping') s.busyUntil = 0;
+    if (s.busyLabel === 'Sleeping' && score > 1.2) { s.busyUntil = 0; s.busyLabel = ''; }
+  }
+
+  private decide(s: Survivor) {
+    if (this.now < s.busyUntil) return;
+    s.busyLabel = '';
+    this.consume(s);
+
+    const g = s.goal;
+    const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody'].includes(g.kind);
+    if (reactive && g!.until && this.now > g!.until) s.goal = null;
+    else if (reactive && !(s.water < 10 && this.count(s, 'drink') === 0)) {
+      this.updateReactive(s);
+      return;
+    }
+
+    const T = s.traits;
+    const dark = this.dark;
+    const drinks = this.count(s, 'drink');
+    const foods = this.count(s, 'food');
+    const thirst = clamp((60 - s.water) / 60, 0, 1);
+    const hunger = clamp((60 - s.food) / 60, 0, 1);
+    const cands: Goal[] = [];
+    const mk = (kind: GoalKind, x: number, y: number, label: string, score: number, target = -1): Goal =>
+      ({ kind, x, y, label, score, target, since: this.gameTime });
+
+    // Water
+    if (drinks === 0 && (s.water < 60 || this.hasEmptyBottle(s) && s.water < 85)) {
+      const src = this.nearestWater(s);
+      if (src) cands.push(mk('water', src.x, src.y, src.label, 0.35 + thirst * 1.6, src.id));
+    }
+    // Loot
+    const lt = this.bestLootTarget(s);
+    if (lt) {
+      const score = 0.55 + T.greed * 0.3 + (foods === 0 ? hunger * 0.8 : 0) + (drinks === 0 ? thirst * 0.5 : 0);
+      cands.push(mk('loot', lt.x, lt.y, lt.label, score, lt.b.id));
+    }
+    // Rest
+    const nightRest = dark > 0.8 && (!this.has(s, (id) => !!ITEM_BY_ID[id]?.light) || T.caution > 0.6) && s.energy < 75;
+    if (s.energy < 25 || nightRest) {
+      const shelter = this.nearestShelter(s);
+      const score = (s.energy < 25 ? 0.7 + (25 - s.energy) / 25 : 0) + (nightRest ? 0.75 + T.caution * 0.4 : 0);
+      cands.push(mk('rest', shelter.x, shelter.y, shelter.label, score, shelter.id));
+    }
+    // Travel to another place
+    const dest = g?.kind === 'travel' && g.target !== undefined ? { x: g.x, y: g.y, i: g.target, label: g.label } : this.chooseDestination(s);
+    if (dest) {
+      const score = 0.4 + (lt ? 0 : 0.3) + (drinks === 0 && !cands.some((c) => c.kind === 'water') ? thirst * 1.2 : 0);
+      cands.push(mk('travel', dest.x, dest.y, dest.label, score, dest.i));
+    }
+    cands.push(mk('wander', s.x, s.y, 'Looking around', 0.1));
+
+    let best = cands[0];
+    for (const c of cands) if (c.score > best.score) best = c;
+    // Hysteresis: keep doing the current thing unless something is clearly better.
+    if (g && g.kind === best.kind && g.target === best.target) return;
+    if (g && !reactive) {
+      const cur = cands.find((c) => c.kind === g.kind && c.target === g.target);
+      if (cur && cur.score + 0.15 > best.score) return;
+    }
+    if (best.kind === 'wander') {
+      const p = this.landNear(s.x + this.rng.range(-120, 120), s.y + this.rng.range(-120, 120));
+      best.x = p.x;
+      best.y = p.y;
+    }
+    this.setGoal(s, best.kind, best.x, best.y, best.label, best.score, best.target);
+    this.narrateGoal(s, best);
+  }
+
+  private narrateGoal(s: Survivor, g: Goal) {
+    switch (g.kind) {
+      case 'water':
+        this.think(s, s.water < 30 ? thought(this.rng, 'thirsty') : 'Should fill up while I can.');
+        break;
+      case 'rest':
+        this.think(s, this.dark > 0.7 ? thought(this.rng, 'night') : thought(this.rng, 'tired'));
+        break;
+      case 'travel': {
+        const st = this.world.settlements[g.target!];
+        const died = s.mem.deaths.find((d) => d.settlement === g.target);
+        if (died) this.think(s, s.traits.bravery > 0.6 ? `Back to ${st.name}. My gear is still there.` : `${st.name}… last time I died there. Careful this time.`);
+        else if (s.mem.tips[g.target!]) this.think(s, `Someone said ${st.name} still has loot.`);
+        else if (st.kind === 'military') this.think(s, 'The base. That\'s where the real gear is.');
+        else if (st.kind === 'hunting') this.think(s, 'Hunting camp. Rifles, maybe. Quiet out there.');
+        else this.think(s, s.food < 40 ? thought(this.rng, 'hungry') : `Heading for ${st.name}.`);
+        if (s.lastDest !== g.target) this.addLog('event', [s.id], `${s.first} sets off toward ${st.name}.`);
+        s.lastDest = g.target;
+        break;
+      }
+      case 'loot':
+        if (this.rng.chance(0.3)) this.think(s, thought(this.rng, 'explore'));
+        break;
+    }
+  }
+
+  private updateReactive(s: Survivor) {
+    const g = s.goal!;
+    const o = g.target !== undefined && g.target >= 0 ? this.survivors[g.target] : null;
+    switch (g.kind) {
+      case 'approach': {
+        if (!o || !o.alive || o.convo) { s.goal = null; return; }
+        const d = Math.hypot(o.x - s.x, o.y - s.y);
+        if ((s.aware[o.id] ?? 0) < 0.5 && d > 40) { this.think(s, 'Lost sight of them.'); s.goal = null; return; }
+        if (d < 15) { this.startConvo(s, o); return; }
+        if (Math.hypot(g.x - o.x, g.y - o.y) > 12) { g.x = o.x; g.y = o.y; s.needPath = true; }
+        break;
+      }
+      case 'follow': {
+        if (!o || !o.alive) { s.goal = null; return; }
+        if ((s.aware[o.id] ?? 0) < 0.3) { this.think(s, 'Lost them.'); s.goal = null; return; }
+        if ((o.aware[s.id] ?? 0) >= 1 && this.rng.chance(0.5)) {
+          this.think(s, 'They spotted me. Back off.');
+          s.goal = null;
+          return;
+        }
+        const d = Math.hypot(o.x - s.x, o.y - s.y);
+        if (d > 90) { g.x = o.x; g.y = o.y; s.needPath = true; } else { s.path = []; }
+        break;
+      }
+      case 'hide': {
+        if (o && (s.aware[o.id] ?? 0) < 0.2) {
+          this.think(s, 'They\'re gone. Move on.');
+          s.goal = null;
+        }
+        break;
+      }
+      case 'avoid':
+      case 'investigate':
+      case 'lootBody':
+        if (!s.path.length && !s.needPath && Math.hypot(g.x - s.x, g.y - s.y) < 6) s.goal = null;
+        break;
+    }
+  }
+
+  private consume(s: Survivor) {
+    if (s.water < 65) {
+      const it = s.inv.find((i) => ITEM_BY_ID[i.id]?.cat === 'drink' && !(ITEM_BY_ID[i.id]?.refillWater && i.cond <= 0));
+      if (it) {
+        const d = ITEM_BY_ID[it.id];
+        if (d.refillWater) {
+          const amt = Math.min(d.refillWater * it.cond, 100 - s.water);
+          s.water += amt;
+          it.cond = Math.max(0, it.cond - amt / d.refillWater);
+        } else {
+          s.water += d.water ?? 0;
+          s.food += d.food ?? 0;
+          s.inv.splice(s.inv.indexOf(it), 1);
+        }
+        s.busyUntil = this.now + 2500;
+        s.busyLabel = `Drinking ${d.name}`;
+        return;
+      }
+    }
+    if (s.food < 65) {
+      const opener = this.has(s, (id) => !!ITEM_BY_ID[id]?.opener);
+      const foods = s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === 'food');
+      foods.sort((a, b) => (ITEM_BY_ID[a.id].needsOpener && !opener ? 1 : 0) - (ITEM_BY_ID[b.id].needsOpener && !opener ? 1 : 0));
+      const it = foods[0];
+      if (it) {
+        const d = ITEM_BY_ID[it.id];
+        let f = d.food ?? 0;
+        if (d.needsOpener && !opener) {
+          f *= 0.55;
+          this.think(s, `No opener. Smashing the ${d.name.toLowerCase()} open on a rock…`);
+        }
+        s.food = Math.min(100, s.food + f);
+        s.water = Math.min(100, s.water + (d.water ?? 0));
+        s.inv.splice(s.inv.indexOf(it), 1);
+        s.busyUntil = this.now + 4000;
+        s.busyLabel = `Eating ${d.name}`;
+        return;
+      }
+    }
+    if (s.health < 60) {
+      const it = s.inv.find((i) => (ITEM_BY_ID[i.id]?.heal ?? 0) > 0);
+      if (it) {
+        s.health = Math.min(100, s.health + ITEM_BY_ID[it.id].heal!);
+        s.inv.splice(s.inv.indexOf(it), 1);
+        s.busyUntil = this.now + 3000;
+        s.busyLabel = `Using ${ITEM_BY_ID[it.id].name}`;
+      }
+    }
+  }
+
+  private hasEmptyBottle(s: Survivor) {
+    return s.inv.some((i) => ITEM_BY_ID[i.id]?.refillWater && i.cond < 0.5);
+  }
+
+  private inAvoid(s: Survivor, x: number, y: number) {
+    s.mem.avoid = s.mem.avoid.filter((a) => a.until > this.gameTime);
+    return s.mem.avoid.some((a) => Math.hypot(a.x - x, a.y - y) < a.r);
+  }
+
+  private nearestWater(s: Survivor) {
+    let best: { x: number; y: number; id: number; label: string } | null = null, bd = Infinity;
+    for (const id of s.mem.water) {
+      const p = this.world.pois[id];
+      const d = Math.hypot(p.x - s.x, p.y - s.y) * (this.inAvoid(s, p.x, p.y) ? 3 : 1);
+      if (d < bd) { bd = d; best = { x: p.x, y: p.y, id: 1000 + id, label: `Going to the ${p.kind === 'well' ? 'well' : 'water pump'} in ${this.placeName(p.x, p.y)}` }; }
+    }
+    for (let k = 0; k < s.mem.natural.length; k++) {
+      const p = s.mem.natural[k];
+      // natural water is a fallback: unboiled water is risky, cautious people prefer pumps
+      const d = Math.hypot(p.x - s.x, p.y - s.y) * (1.3 + s.traits.caution);
+      if (d < bd) { bd = d; best = { x: p.x, y: p.y, id: 2000 + k, label: `Going to drink from the water near ${this.placeName(p.x, p.y)}` }; }
+    }
+    return best;
+  }
+
+  private bestLootTarget(s: Survivor) {
+    let best: { b: Building; x: number; y: number; label: string } | null = null, bs = 0;
+    for (const key in s.mem.buildings) {
+      const id = +key;
+      const last = s.mem.buildings[id];
+      if (last >= 0 && this.gameTime - last < 3600 * 8) continue;
+      const b = this.world.buildings[id];
+      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      const d = Math.hypot(bx - s.x, by - s.y);
+      if (d > 450) continue;
+      if (this.inAvoid(s, bx, by)) continue;
+      let v = TYPE_VALUE[b.type] ?? 1;
+      const hungry = (s.food < 45 && this.count(s, 'food') === 0) || (s.water < 45 && this.count(s, 'drink') === 0);
+      if (hungry) v *= ['house', 'woodHouse', 'apartment', 'shop'].includes(b.type) ? 2 : 0.4;
+      if (s.archetype === 'Woodsman' && (b.type === 'huntingStand' || b.type === 'huntingShack')) v *= 2;
+      if (b.doorOpen && Math.hypot(bx - s.x, by - s.y) < 40) v *= 0.4; // they can see it's been opened
+      const score = v / (1 + d / 70);
+      if (score > bs) {
+        bs = score;
+        best = { b, x: bx, y: by, label: `Searching ${aTypeLabel(b.type)} in ${this.placeName(bx, by)}` };
+      }
+    }
+    return best;
+  }
+
+  private nearestShelter(s: Survivor) {
+    let best: Building | null = null, bd = 350;
+    for (const b of this.buildingsNear(s.x, s.y, 350)) {
+      if (s.mem.buildings[b.id] === undefined) continue;
+      if (b.type === 'huntingStand' || b.type === 'watchtower' || b.type === 'silo' || b.type === 'tent') continue;
+      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      const d = Math.hypot(bx - s.x, by - s.y) * (b.type === 'shed' || b.type === 'woodHouse' || b.type === 'huntingShack' ? 0.8 : 1);
+      if (d < bd) { bd = d; best = b; }
+    }
+    if (best) {
+      const bx = (best.tx + best.tw / 2) * TILE, by = (best.ty + best.th / 2) * TILE;
+      return { x: bx, y: by, id: best.id, label: `Bedding down in ${aTypeLabel(best.type)}` };
+    }
+    return { x: s.x, y: s.y, id: -1, label: 'Sleeping rough under the trees' };
+  }
+
+  /** Like a human player: they know the map, but not what's left in each place. */
+  private chooseDestination(s: Survivor) {
+    const T = s.traits;
+    const ambition = clamp(0.25 + this.gearScore(s) / 10 + T.bravery * 0.35 + (s.lives - 1) * 0.1, 0, 1.6);
+    const cur = this.settlementOf(s.x, s.y);
+    let best = -1, bs = 0;
+    this.world.settlements.forEach((st, i) => {
+      if (i === cur) return;
+      let v = { town: 1.25, village: 1, industrial: 0.9, military: 0.4 + ambition * (T.bravery + T.greed), farm: 0.65, hunting: 0.75 }[st.kind];
+      if (s.archetype === 'Woodsman' && st.kind === 'hunting') v *= 2.2;
+      // Needs come first: hungry or thirsty people head for houses and water pumps
+      const need = Math.max(clamp((50 - s.water) / 50, 0, 1) * (this.count(s, 'drink') ? 0.3 : 1), clamp((45 - s.food) / 45, 0, 1) * (this.count(s, 'food') ? 0.3 : 1));
+      if (need > 0) v *= st.kind === 'town' || st.kind === 'village' ? 1 + need * 2 : 1 - need * 0.8;
+      if (s.archetype === 'Hermit' && (st.kind === 'town' || st.kind === 'military')) v *= 0.4;
+      const last = s.mem.settlements[i];
+      if (last !== undefined) v *= clamp((this.gameTime - last) / (3600 * 12), 0.08, 1);
+      if (s.mem.tips[i] && this.gameTime - s.mem.tips[i] < 3600 * 10) v *= 1.6;
+      const died = s.mem.deaths.filter((d) => d.settlement === i && this.gameTime - d.t < GAME_DAY * 2);
+      if (died.length) v *= T.bravery > 0.65 && T.caution < 0.5 ? 1.3 : 0.25 + (1 - T.caution) * 0.3;
+      if (this.inAvoid(s, st.x, st.y)) v *= 0.15;
+      const d = Math.hypot(st.x - s.x, st.y - s.y);
+      // Ambitious survivors favour the rich north-west
+      const tier = 1 - Math.hypot(st.x, st.y) / (MAP_TILES * TILE * 1.414);
+      v *= 1 + tier * ambition * 0.8;
+      v *= this.rng.range(0.75, 1.25);
+      const score = v / (1 + d / (1100 * (1 - 0.6 * clamp((50 - Math.min(s.water, s.food)) / 50, 0, 1))));
+      if (score > bs) { bs = score; best = i; }
+    });
+    if (best < 0) return null;
+    const st = this.world.settlements[best];
+    const p = this.landNear(st.x + this.rng.range(-st.r * 0.3, st.r * 0.3), st.y + this.rng.range(-st.r * 0.3, st.r * 0.3));
+    return { x: p.x, y: p.y, i: best, label: `Travelling to ${st.name}` };
+  }
+
+  private landNear(x: number, y: number) {
+    const max = MAP_TILES * TILE - 10;
+    for (let k = 0; k < 30; k++) {
+      const px = clamp(x + (k ? this.rng.range(-k * 8, k * 8) : 0), 10, max);
+      const py = clamp(y + (k ? this.rng.range(-k * 8, k * 8) : 0), 10, max);
+      if (this.walkable(px, py)) return { x: px, y: py };
+    }
+    return { x: clamp(x, 10, max), y: clamp(y, 10, max) };
+  }
+
+  private walkable(x: number, y: number) {
+    const g = this.world.ground[tileIndexAt(x, y)];
+    return g !== Ground.Sea && g !== Ground.Lake && g !== Ground.Rock;
+  }
+
+  // ---------------------------------------------------------------- movement
+
+  private computePath(s: Survivor) {
+    s.needPath = false;
+    const g = s.goal;
+    if (!g) return;
+    const w = this.world;
+    const N = MAP_TILES;
+    const r = s.route;
+    const cautious = g.kind === 'follow' || g.kind === 'avoid' ? 0.5 : 0;
+    const cost = (x: number, y: number) => {
+      const i = y * NAV_CELL * N + x * NAV_CELL;
+      const gr = w.ground[i];
+      if (gr === Ground.Sea || gr === Ground.Lake && !w.road[i]) return Infinity;
+      if (gr === Ground.Rock) return 9;
+      if (w.road[i]) return r.road;
+      if (gr === Ground.River) return 7;
+      if (w.bmap[i]) return 1.4;
+      if (gr === Ground.Forest) return r.forest - cautious * 0.2;
+      if (gr === Ground.Marsh) return 2.2;
+      return r.open + cautious;
+    };
+    const minCost = Math.min(r.road, r.forest - 0.1, r.open, 1) * 0.9;
+    const sx = clamp(Math.floor(s.x / TILE / NAV_CELL), 0, NAV_GRID - 1), sy = clamp(Math.floor(s.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
+    const gx = clamp(Math.floor(g.x / TILE / NAV_CELL), 0, NAV_GRID - 1), gy = clamp(Math.floor(g.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
+    const p = this.nav.find(sx, sy, gx, gy, cost, 70000, minCost);
+    if (!p) {
+      s.path = [{ x: g.x, y: g.y }];
+      s.pathI = 0;
+      return;
+    }
+    const pts: { x: number; y: number }[] = [];
+    for (let k = 1; k < p.length; k++) {
+      if (k % 2 && k !== p.length - 1) continue;
+      const i = p[k];
+      pts.push({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE, y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE });
+    }
+    if (p[p.length - 1] === gy * NAV_GRID + gx) pts.push({ x: g.x, y: g.y });
+    s.path = pts;
+    s.pathI = 0;
+  }
+
+  private act(s: Survivor, dt: number) {
+    if (s.convo) { s.pace = 'still'; return; }
+    if (this.now < s.busyUntil) { s.pace = 'still'; return; }
+    if (s.busyLabel) this.finishBusy(s);
+    const g = s.goal;
+    if (!g) { s.pace = 'still'; return; }
+
+    // pace
+    const dark = this.dark;
+    const T = s.traits;
+    let pace: Survivor['pace'] = 'jog';
+    const inTown = this.settlementOf(s.x, s.y) >= 0;
+    if (g.kind === 'hide') pace = 'still';
+    else if (g.kind === 'follow') pace = Math.hypot(g.x - s.x, g.y - s.y) < 100 ? 'crouch' : 'walk';
+    else if (g.kind === 'investigate') pace = T.caution > 0.5 ? 'crouch' : 'walk';
+    else if (g.kind === 'approach') pace = Math.hypot(g.x - s.x, g.y - s.y) < 60 ? 'walk' : 'jog';
+    else if (g.kind === 'avoid') pace = T.caution > 0.7 ? 'sprint' : 'jog';
+    else if (g.kind === 'loot' && inTown && T.caution > 0.6 && Math.hypot(g.x - s.x, g.y - s.y) < 50) pace = 'walk';
+    if (s.energy < 15 && pace === 'jog') pace = 'walk';
+    s.pace = pace;
+    s.light = dark > 0.6 && pace !== 'crouch' && pace !== 'still' && this.has(s, (id) => !!ITEM_BY_ID[id]?.light)
+      && !(T.caution > 0.8 && dark < 0.95);
+
+    if (g.kind === 'hide') {
+      const o = g.target! >= 0 ? this.survivors[g.target!] : null;
+      if (o) s.heading = Math.atan2(o.y - s.y, o.x - s.x);
+      return;
+    }
+    if (s.needPath) return;
+    if (s.pathI >= s.path.length) {
+      this.arrive(s);
+      return;
+    }
+    const tgt = s.path[s.pathI];
+    const dx = tgt.x - s.x, dy = tgt.y - s.y;
+    const d = Math.hypot(dx, dy);
+    const gr = this.world.ground[tileIndexAt(s.x, s.y)];
+    const terr = this.world.road[tileIndexAt(s.x, s.y)] ? 1.05 : gr === Ground.Forest ? 0.85 : gr === Ground.Marsh ? 0.6 : gr === Ground.River ? 0.35 : gr === Ground.Field ? 0.92 : 1;
+    const slope = (heightAt(this.world, s.x + Math.cos(s.heading) * 4, s.y + Math.sin(s.heading) * 4) - heightAt(this.world, s.x, s.y)) / 4;
+    const slopeMul = clamp(1 - Math.max(0, slope) * 1.5, 0.45, 1.1);
+    const sp = PACE_SPEED[s.pace] * terr * slopeMul * (s.health < 30 ? 0.7 : 1);
+    s.speed = sp;
+    if (d < 1.5) { s.pathI++; return; }
+    const ang = Math.atan2(dy, dx);
+    s.heading = ang;
+    const mv = Math.min(d, sp * dt);
+    s.x += Math.cos(ang) * mv;
+    s.y += Math.sin(ang) * mv;
+
+    // stuck detection
+    s.stuck += dt;
+    if (s.stuck > 6) {
+      if (Math.hypot(s.x - s.lastX, s.y - s.lastY) < 2) { s.goal = null; s.path = []; }
+      s.stuck = 0;
+      s.lastX = s.x;
+      s.lastY = s.y;
+    }
+  }
+
+  private arrive(s: Survivor) {
+    const g = s.goal!;
+    const w = this.world;
+    switch (g.kind) {
+      case 'loot': {
+        const b = w.buildings[g.target!];
+        const recent = b.lastSearched >= 0 && this.gameTime - b.lastSearched < 3600 * 2;
+        if (b.doorOpen && recent && b.loot.length === 0) {
+          this.think(s, thought(this.rng, 'looted'));
+          s.mem.buildings[b.id] = this.gameTime;
+          if (s.traits.caution > 0.6) {
+            s.mem.avoid.push({ x: s.x, y: s.y, r: 60, until: this.gameTime + 1800, why: 'someone looted it just now' });
+            this.setGoal(s, 'hide', s.x, s.y, 'Someone was just here. Listening…', 1.1, -1, this.now + 10000);
+          } else s.goal = null;
+          return;
+        }
+        if (!b.doorOpen) this.sounds.push({ x: s.x, y: s.y, r: 35, kind: 'door', src: s.id, at: this.now });
+        b.doorOpen = true;
+        s.busyUntil = this.now + (3500 + b.tw * b.th * 300) * (s.traits.greed > 0.6 ? 1.2 : 1);
+        s.busyLabel = `Searching ${typeLabel(b.type)}`;
+        return;
+      }
+      case 'water': {
+        s.busyUntil = this.now + 5000;
+        s.busyLabel = g.target! >= 2000 ? 'Drinking from the water' : 'Drinking at the pump';
+        return;
+      }
+      case 'rest': {
+        s.busyUntil = this.now + clamp((95 - s.energy) / 0.14, 20, 600) * 1000;
+        s.busyLabel = 'Sleeping';
+        this.think(s, thought(this.rng, 'rest'));
+        return;
+      }
+      case 'lootBody': {
+        const b = this.bodies.find((x) => x.id === g.target);
+        if (b && b.inv.length) {
+          const taken = this.takeItems(s, b.inv);
+          if (taken.length) {
+            this.addLog('loot', [s.id], `${s.first} searched the body of ${b.name} and took ${taken.map(itemName).join(', ')}.`);
+            if (b.survivor === s.id) this.think(s, 'Got some of my old gear back.');
+          }
+        }
+        s.goal = null;
+        return;
+      }
+      case 'investigate':
+        this.think(s, 'Nothing here… or they\'re hiding.');
+        s.goal = null;
+        return;
+      case 'approach':
+      case 'follow':
+        return;
+      default:
+        s.goal = null;
+    }
+  }
+
+  private finishBusy(s: Survivor) {
+    const label = s.busyLabel;
+    s.busyLabel = '';
+    const g = s.goal;
+    if (label.startsWith('Searching') && g?.kind === 'loot') {
+      const b = this.world.buildings[g.target!];
+      const had = b.loot.length;
+      const taken = this.takeItems(s, b.loot);
+      b.lastSearched = this.gameTime;
+      s.mem.buildings[b.id] = this.gameTime;
+      const place = this.placeName(s.x, s.y);
+      if (taken.length) {
+        this.addLog('loot', [s.id], `${s.first} searched ${aTypeLabel(b.type)} in ${place}: ${taken.map(itemName).join(', ')}.`);
+        const notable = taken.find((id) => (ITEM_BY_ID[id]?.rarity ?? 0) >= 2);
+        if (notable) this.think(s, `${itemName(notable)}! Today is a good day.`);
+      } else if (had === 0) {
+        this.think(s, thought(this.rng, 'looted'));
+      }
+      s.goal = null;
+    } else if (label.startsWith('Drinking at') || label.startsWith('Drinking from')) {
+      s.water = 100;
+      for (const it of s.inv) if (ITEM_BY_ID[it.id]?.refillWater) it.cond = 1;
+      s.goal = null;
+    } else if (label === 'Sleeping') {
+      s.goal = null;
+    }
+  }
+
+  /** Choose what to take, the way a player would: needs first, then upgrades, then valuables. */
+  private takeItems(s: Survivor, pile: LootItem[]): string[] {
+    const taken: string[] = [];
+    const cap = () => this.carryCap(s) - this.carried(s);
+    const want = (id: string): number => {
+      const d = ITEM_BY_ID[id];
+      if (!d) return 0;
+      const T = s.traits;
+      switch (d.cat) {
+        case 'food': return this.count(s, 'food') < 4 ? 10 : this.count(s, 'food') < 6 + s.traits.greed * 4 ? 1.6 : 0;
+        case 'drink': return this.count(s, 'drink') < 3 ? 10 : this.count(s, 'drink') < 5 ? 1.6 : 0;
+        case 'backpack': {
+          const curBest = Math.max(0, ...s.inv.map((i) => ITEM_BY_ID[i.id]?.capacity ?? 0));
+          return (d.capacity ?? 0) > curBest ? 12 : 0;
+        }
+        case 'medical': return this.count(s, 'medical') < 4 ? 6 : 0;
+        case 'weapon': return s.inv.some((i) => ITEM_BY_ID[i.id]?.cat === 'weapon') ? 2 + d.rarity : 9 + T.bravery * 2 - (s.archetype === 'Good Samaritan' ? 4 : 0);
+        case 'ammo': return s.inv.filter((i) => i.id === id).length < 3 ? 4 : 0;
+        case 'clothing': return s.inv.some((i) => i.id === id) ? 0 : s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === 'clothing').length < 2 ? 5 + d.rarity : 1;
+        case 'tool':
+          if (d.opener && !s.inv.some((i) => ITEM_BY_ID[i.id]?.opener)) return 8;
+          if (d.light && !s.inv.some((i) => ITEM_BY_ID[i.id]?.light)) return 7;
+          if (s.inv.some((i) => i.id === id)) return 0;
+          return 2 + d.rarity + T.greed * 2;
+        case 'fuel': return 1 + T.greed;
+        default: return T.greed * 2;
+      }
+    };
+    const order = [...pile].sort((a, b) => want(b.id) - want(a.id));
+    for (const it of order) {
+      const d = ITEM_BY_ID[it.id];
+      if (!d) continue;
+      const wv = want(it.id);
+      if (wv < 1.5) continue;
+      if (d.cat === 'backpack') {
+        // swap packs: drop the old one
+        const old = s.inv.find((i) => ITEM_BY_ID[i.id]?.cat === 'backpack');
+        if (old) { s.inv.splice(s.inv.indexOf(old), 1); pile.push(old); }
+      } else if (d.kg > cap()) continue;
+      s.inv.push(it);
+      pile.splice(pile.indexOf(it), 1);
+      taken.push(it.id);
+    }
+    return taken;
+  }
+
+  // ---------------------------------------------------------------- conversations
+
+  private tone(s: Survivor, o: Survivor): Tone {
+    const m = this.personMem(s, o);
+    const T = s.traits;
+    if (m.trust < -0.35) return 'hostile';
+    if (s.health < 40 && T.bravery < 0.5 || this.visibleThreat(o) > 0.5 && T.bravery < 0.4) return 'scared';
+    if (m.trust > 0.3 || T.sociability > 0.75 && T.caution < 0.5) return 'warm';
+    if (T.caution > 0.7 || this.visibleThreat(o) > 0.4) return 'wary';
+    return 'neutral';
+  }
+
+  private startConvo(a: Survivor, b: Survivor) {
+    if (a.convo || b.convo || !b.alive) return;
+    const ma = this.personMem(a, b), mb = this.personMem(b, a);
+    const rng = this.rng;
+    const lines: ConvoLine[] = [];
+    const ta = this.tone(a, b);
+    // A opens
+    if (ma.knowsName && ma.met > 0) lines.push({ who: a.id, text: line(rng, ma.trust >= 0 ? 'remember_good' : 'remember_bad', ta, { name: b.first }) });
+    else lines.push({ who: a.id, text: line(rng, 'callout', ta) });
+
+    // B decides whether to engage
+    b.aware[a.id] = Math.max(b.aware[a.id] ?? 0, 1);
+    const TB = b.traits;
+    const desperateB = (b.water < 25 && this.count(b, 'drink') === 0 ? 0.5 : 0) + (b.food < 20 && this.count(b, 'food') === 0 ? 0.3 : 0);
+    const accept = TB.sociability * 0.7 + mb.trust * 0.7 + desperateB - TB.caution * 0.45 - this.visibleThreat(a) * 0.4 + rng.range(0, 0.4);
+    const tb = this.tone(b, a);
+    if (accept < 0.25) {
+      lines.push({
+        who: b.id, text: line(rng, 'callout', tb === 'scared' ? 'scared' : 'hostile'),
+        fx: () => {
+          ma.trust -= 0.1;
+          mb.lastEncounterReal = this.now;
+          const ang = Math.atan2(b.y - a.y, b.x - a.x);
+          const p = this.landNear(b.x + Math.cos(ang) * 200, b.y + Math.sin(ang) * 200);
+          b.mem.avoid.push({ x: a.x, y: a.y, r: 100, until: this.gameTime + 3600, why: `stranger approached` });
+          this.addLog('event', [a.id, b.id], `${b.first} refuses to talk to ${a.first} and backs away.`);
+          this.think(b, tb === 'scared' ? 'Too risky. Get out of here.' : 'I don\'t trust them.');
+          this.think(a, 'Fine. Suit yourself.');
+          this.endConvo(a);
+          this.setGoal(b, 'avoid', p.x, p.y, `Backing away from ${this.callName(b, a)}`, 1.3, a.id);
+        },
+      });
+    } else {
+      lines.push({ who: b.id, text: mb.knowsName && mb.met > 0 ? line(rng, mb.trust >= 0 ? 'remember_good' : 'remember_bad', tb, { name: a.first }) : line(rng, 'reply', tb) });
+      // introductions
+      if (!ma.knowsName || !mb.knowsName) {
+        lines.push({ who: a.id, text: `I'm ${a.first}.`, fx: () => { mb.knowsName = true; } });
+        lines.push({ who: b.id, text: TB.caution > 0.8 && TB.honesty < 0.4 ? 'Call me… Ivan.' : `${b.first}.`, fx: () => { ma.knowsName = true; } });
+      }
+      // needs
+      for (const [asker, giver] of [[a, b], [b, a]] as [Survivor, Survivor][]) {
+        const needWater = asker.water < 40 && this.count(asker, 'drink') === 0;
+        const needFood = asker.food < 35 && this.count(asker, 'food') === 0;
+        if (!needWater && !needFood) continue;
+        const cat = needWater ? 'drink' : 'food';
+        lines.push({ who: asker.id, text: line(rng, needWater ? 'ask_water' : 'ask_food') });
+        const spare = giver.inv.find((i) => ITEM_BY_ID[i.id]?.cat === cat && !(ITEM_BY_ID[i.id]?.refillWater && i.cond <= 0));
+        const gm = this.personMem(giver, asker);
+        const willing = giver.traits.generosity * 0.9 + gm.trust * 0.4 + (this.count(giver, cat) > 1 ? 0.3 : -0.2) + rng.range(-0.15, 0.15);
+        if (spare && willing > 0.5) {
+          lines.push({
+            who: giver.id, text: line(rng, 'give', 'neutral', { item: itemName(spare.id).toLowerCase() }),
+            fx: () => {
+              const idx = giver.inv.indexOf(spare);
+              if (idx >= 0) {
+                giver.inv.splice(idx, 1);
+                asker.inv.push(spare);
+                this.personMem(asker, giver).trust += 0.45;
+                gm.trust += 0.1;
+                this.addLog('event', [giver.id, asker.id], `${giver.first} gives ${itemName(spare.id)} to ${asker.first}.`);
+              }
+            },
+          });
+          lines.push({ who: asker.id, text: line(rng, 'thanks') });
+        } else {
+          lines.push({ who: giver.id, text: line(rng, 'refuse'), fx: () => { this.personMem(asker, giver).trust -= 0.05; } });
+        }
+      }
+      // information: true tips, or self-serving lies
+      for (const [teller, listener] of [[a, b], [b, a]] as [Survivor, Survivor][]) {
+        const TT = teller.traits;
+        if (rng.next() > TT.sociability * 0.8 + 0.15) continue;
+        const lieChance = TT.greed * (1 - TT.honesty);
+        const target = teller.goal?.kind === 'travel' ? teller.goal.target! : -1;
+        if (target >= 0 && rng.next() < lieChance) {
+          const st = this.world.settlements[target];
+          lines.push({
+            who: teller.id, text: line(rng, 'warn_place', 'neutral', { place: st.name }),
+            fx: () => {
+              const lm = this.personMem(listener, teller);
+              if (rng.next() < 0.4 + lm.trust * 0.5) {
+                listener.mem.avoid.push({ x: st.x, y: st.y, r: st.r, until: this.gameTime + 3600 * 6, why: `${teller.first} warned me` });
+              }
+            },
+          });
+          continue;
+        }
+        const pumpId = teller.mem.water.find((id) => !listener.mem.water.includes(id));
+        if (pumpId !== undefined && (listener.water < 70 || rng.chance(0.5))) {
+          const p = this.world.pois[pumpId];
+          lines.push({
+            who: teller.id, text: line(rng, 'share_water', 'neutral', { place: this.placeName(p.x, p.y) }),
+            fx: () => { if (!listener.mem.water.includes(pumpId)) listener.mem.water.push(pumpId); },
+          });
+          continue;
+        }
+        const fresh = Object.entries(teller.mem.settlements).filter(([, t]) => this.gameTime - t > 3600 * 4).map(([i]) => +i);
+        const goodTip = this.world.settlements.findIndex((_, i) => teller.mem.settlements[i] !== undefined && !fresh.includes(i) && i !== this.settlementOf(teller.x, teller.y));
+        if (goodTip >= 0 && rng.chance(0.4)) {
+          const st = this.world.settlements[goodTip];
+          // honest people tell you a place they've already picked through, liars send you nowhere useful
+          lines.push({
+            who: teller.id, text: TT.honesty > 0.5 ? `I already cleared most of ${st.name}. Don't bother.` : line(rng, 'share_loot', 'neutral', { place: st.name }),
+            fx: () => {
+              if (TT.honesty > 0.5) listener.mem.settlements[goodTip] = this.gameTime;
+              else listener.mem.tips[goodTip] = this.gameTime;
+            },
+          });
+        }
+      }
+      // where are you going
+      if (rng.chance(0.5)) {
+        lines.push({ who: a.id, text: line(rng, 'ask_where') });
+        const ambitious = b.traits.bravery > 0.6 || this.gearScore(b) > 4;
+        lines.push({ who: b.id, text: line(rng, ambitious ? 'going_nw' : 'going_wander') });
+      }
+      if (this.dark > 0.6 && rng.chance(0.5)) lines.push({ who: a.id, text: line(rng, 'night') });
+      else if (this.weather.rain > 0.5 && rng.chance(0.5)) lines.push({ who: b.id, text: line(rng, 'rain') });
+      const warm = (x: Survivor, y: Survivor) => this.personMem(x, y).trust > -0.1 && x.traits.sociability > 0.3;
+      lines.push({ who: a.id, text: line(rng, warm(a, b) ? 'farewell_warm' : 'farewell_cold') });
+      lines.push({
+        who: b.id, text: line(rng, warm(b, a) ? 'farewell_warm' : 'farewell_cold'),
+        fx: () => {
+          ma.trust = clamp(ma.trust + 0.15, -1, 1);
+          mb.trust = clamp(mb.trust + 0.15, -1, 1);
+          ma.met++;
+          mb.met++;
+          ma.lastEncounterReal = mb.lastEncounterReal = this.now;
+          this.addLog('event', [a.id, b.id], `${a.first} and ${b.first} talked near ${this.placeName(a.x, a.y)} and parted ways.`);
+        },
+      });
+    }
+
+    const c: Convo = { id: this.nextConvo++, a: a.id, b: b.id, lines, i: 0, nextAt: this.now };
+    this.convos.set(c.id, c);
+    a.convo = b.convo = c.id;
+    a.goal = { kind: 'talk', x: a.x, y: a.y, label: `Talking with ${this.callName(a, b)}`, score: 2, target: b.id, since: this.gameTime };
+    b.goal = { kind: 'talk', x: b.x, y: b.y, label: `Talking with ${this.callName(b, a)}`, score: 2, target: a.id, since: this.gameTime };
+    a.path = [];
+    b.path = [];
+    b.busyUntil = 0;
+    b.busyLabel = '';
+    this.addLog('event', [a.id, b.id], `${a.first} approaches ${b.first} near ${this.placeName(a.x, a.y)}.`);
+  }
+
+  private runConvo(c: Convo) {
+    const a = this.survivors[c.a], b = this.survivors[c.b];
+    if (!a.alive || !b.alive || a.convo !== c.id || b.convo !== c.id) {
+      this.convos.delete(c.id);
+      if (a.convo === c.id) a.convo = 0;
+      if (b.convo === c.id) b.convo = 0;
+      return;
+    }
+    a.heading = Math.atan2(b.y - a.y, b.x - a.x);
+    b.heading = Math.atan2(a.y - b.y, a.x - b.x);
+    if (this.now < c.nextAt) return;
+    if (c.i >= c.lines.length) {
+      this.convos.delete(c.id);
+      a.convo = b.convo = 0;
+      a.goal = null;
+      b.goal = null;
+      a.nextThink = b.nextThink = this.now + 500;
+      return;
+    }
+    const L = c.lines[c.i++];
+    const sp = this.survivors[L.who];
+    this.speak(sp, L.text);
+    L.fx?.();
+    c.nextAt = this.now + 1800 + L.text.length * 45 + this.rng.range(0, 700);
+  }
+
+  private endConvo(s: Survivor) {
+    if (!s.convo) return;
+    const c = this.convos.get(s.convo);
+    if (c) {
+      const other = this.survivors[c.a === s.id ? c.b : c.a];
+      other.convo = 0;
+      if (other.goal?.kind === 'talk') other.goal = null;
+      this.convos.delete(c.id);
+    }
+    s.convo = 0;
+    if (s.goal?.kind === 'talk') s.goal = null;
+  }
+
+  // ---------------------------------------------------------------- save / load
+
+  serialize() {
+    return {
+      v: 1,
+      seed: this.world.seed,
+      gameTime: this.gameTime,
+      weather: this.weather,
+      survivors: this.survivors.map((s) => ({ ...s, convo: 0, lines: [], path: [], needPath: !!s.goal })),
+      bodies: this.bodies,
+      buildings: this.world.buildings.map((b) => [b.loot, b.lastSearched, b.doorOpen, b.zone, b.tier, b.lootSpawnedAt]),
+      log: this.log.slice(-600),
+      nextBody: this.nextBody,
+      savedAt: Date.now(),
+    };
+  }
+
+  load(data: ReturnType<Sim['serialize']>) {
+    this.gameTime = data.gameTime;
+    this.weather = data.weather;
+    this.survivors = data.survivors.map((s) => ({
+      ...s, convo: 0, nextThink: 0, nextPerceive: 0, busyUntil: 0, respawnAt: 0,
+      goal: s.goal?.kind === 'talk' ? null : s.goal,
+    }));
+    this.now = 0;
+    this.bodies = data.bodies;
+    data.buildings.forEach((row, i) => {
+      const b = this.world.buildings[i];
+      if (!b) return;
+      [b.loot, b.lastSearched, b.doorOpen, b.zone, b.tier, b.lootSpawnedAt] = row as [LootItem[], number, boolean, Building['zone'], number, number];
+    });
+    this.log = data.log;
+    this.nextBody = data.nextBody;
+  }
+}
+
+// ---------------------------------------------------------------- utils
+
+export function angDiff(a: number, b: number) {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function compass(fromX: number, fromY: number, toX: number, toY: number) {
+  const a = Math.atan2(toY - fromY, toX - fromX);
+  const dirs = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+  return dirs[(Math.round(a / (Math.PI / 4)) + 8) % 8];
+}
+
+function compassWord(fx: number, fy: number, tx: number, ty: number) {
+  const d = Math.hypot(tx - fx, ty - fy);
+  return `${d < 30 ? 'close' : d < 80 ? 'not far' : 'far off'}, to the ${compass(fx, fy, tx, ty)}`;
+}
+
+export function typeLabel(t: string) {
+  return ({
+    house: 'house', woodHouse: 'wooden house', apartment: 'apartment block', shop: 'shop', police: 'police station',
+    clinic: 'clinic', church: 'church', shed: 'shed', barn: 'barn', silo: 'silo', tractorShed: 'tractor shed',
+    warehouse: 'warehouse', factory: 'factory', garage: 'garage', barracks: 'barracks', tent: 'military tent',
+    watchtower: 'watchtower', hq: 'headquarters', huntingStand: 'hunting stand', huntingShack: 'hunting shack',
+    fuelStation: 'fuel station',
+  } as Record<string, string>)[t] ?? t;
+}
+
+export function aTypeLabel(t: string) {
+  const l = typeLabel(t);
+  return (/^[aeiou]/.test(l) ? 'an ' : 'a ') + l;
+}
+
+export function fmtDuration(gameSec: number) {
+  const h = Math.floor(gameSec / 3600);
+  const d = Math.floor(h / 24);
+  if (d > 0) return `${d}d ${h % 24}h`;
+  const m = Math.floor((gameSec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}

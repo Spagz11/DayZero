@@ -1,0 +1,16 @@
+{
+  "name": "DayZero",
+  "short_name": "DayZero",
+  "description": "Watch AI survivors live and die in Kostrova Oblast.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#121411",
+  "theme_color": "#141614",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

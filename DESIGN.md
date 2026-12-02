@@ -98,6 +98,36 @@ Zarechye, Sosnovka, Kamenka**. Mountain **Gora Kostyor**, the castle **Ruins of 
 
 ---
 
+### 2.8 Loot zones
+Loot is spawned by **zone**. Zones are painted over the map as areas (not just per building), so a
+house inside the military zone can still hold military gear, and a barn on the edge of an industrial
+area can hold tools.
+
+| Zone | Map colour | Typical loot |
+|---|---|---|
+| **Residential** | warm yellow | canned food, drinks, clothing, kitchen knife, matches, bandages, backpacks |
+| **Industrial** | orange | pipe wrench, duct tape, leather sewing kit, hammer, pliers, spark plug, fuel canister, work clothes |
+| **Military** | red | military rifles, ammo, helmets, vests, MREs, military backpacks, compasses |
+| **Medical** | white/cyan | bandages, morphine, antibiotics, disinfectant, saline, splints |
+| **Police** | blue | pistols, shotguns, ammo, vests, handcuffs, radios, flashlights |
+| **Rural / farm** | green | potatoes, seeds, hatchets, rope, burlap sacks, jerry cans, wellies |
+| **Hunting** | brown | hunting rifles, ammo, knives, camo clothing, binoculars, hunting backpacks |
+| **Coastal** | teal | fishing gear, rope, rain coats, canned fish, flares |
+
+- Each zone also has a **tier** that follows the map gradient (coast poor → north-west rich), which
+  scales item rarity and quantity.
+- Zones blend at the edges: a building near the border of two zones can draw from both.
+- **Loot zone overlay:** a toggleable map layer that paints each zone in its colour with
+  **smooth colour gradients** where zones meet.
+
+### 2.9 Admin panel (hidden)
+A tucked-away panel (long-press the clock, or press the `` ` `` key on desktop) where you can:
+- See and toggle the **loot zone overlay** and the **loot tier gradient**.
+- **Paint zones** directly on the map with your finger.
+- Edit **what spawns where**: per zone, the item list, spawn weights, and how much loot each building gets.
+- Respawn / clear loot, and reset to defaults.
+All changes are saved on your device. This panel is the only "god" tool, and it only changes loot rules.
+
 ## 3. Time & Weather
 
 - **Day/night cycle: 2 real hours** = **1.5 h of day + 30 min of night**, with dawn and dusk transitions.
@@ -248,6 +278,7 @@ Survivors analyse the land themselves:
 Each stage ends with something you can open on your phone and watch.
 
 1. **Prototype world.** Small generated map, camera (pan/zoom), day/night, weather basics, a few survivors with needs and simple perception.
+   **Loot zones** with colour-gradient overlay, zone-based loot spawning, and the **hidden admin panel** to edit what spawns where.
 2. **The brain.** Beliefs, memory, personality, utility + planning, reading people, terrain tactics, dialogue & log.
 3. **Zombies & combat.** Infected AI, weapons, injuries, fights between survivors.
 4. **Full Kostrova Oblast.** 20 × 20 km map, all landmarks, LOD simulation, offline catch-up, PWA install.
@@ -258,7 +289,8 @@ Each stage ends with something you can open on your phone and watch.
 
 ## 11. Out of scope (for now)
 - Playing as a survivor.
-- God powers / spawning tools (the game is about observing).
+- God powers / spawning tools (the game is about observing). The only exception is the hidden
+  loot admin panel (2.9), which edits loot rules.
 - Online multiplayer.
 
 ## 12. Inspirations
