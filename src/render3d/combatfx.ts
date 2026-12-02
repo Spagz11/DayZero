@@ -15,6 +15,8 @@ const STYLE_CLOTH = [
 
 export class CombatFX {
   group = new THREE.Group();
+  /** infected drawn elsewhere as full figures */
+  skip = new Set<number>();
   private body: THREE.InstancedMesh;
   private head: THREE.InstancedMesh;
   private tracers: THREE.LineSegments;
@@ -70,6 +72,7 @@ export class CombatFX {
         if (n >= MAXZ) break;
         const dead = z.state === 'dead';
         if (dead && sim.now - z.deadAt > 90000) continue;
+        if (this.skip.has(z.id)) continue;
         const gy = this.ground(z.x, z.y);
         const run = z.state === 'chase' && z.speed > 1;
         const bob = z.speed > 0 ? Math.sin(t * (run ? 14 : 5) + z.id) * (run ? 0.08 : 0.04) : 0;

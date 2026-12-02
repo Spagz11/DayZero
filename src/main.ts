@@ -231,7 +231,7 @@ async function boot() {
   let last = performance.now();
   let uiT = 0;
   const frame = (t: number) => {
-    const dt = Math.min(0.1, (t - last) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (t - last) / 1000));
     last = t;
     sim.update(dt);
     if (ui.selected >= 0 && ui.follow) {

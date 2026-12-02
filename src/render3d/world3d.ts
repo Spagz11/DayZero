@@ -9,6 +9,7 @@ import type { Survivor } from '../sim/survivor';
 import { hourOf, moonLight } from '../sim/time';
 import { buildBuildings } from './buildings';
 import { CombatFX } from './combatfx';
+import { Figure, lookFor } from './characters';
 import { CamRig } from './camera';
 import { Terrain } from './terrain';
 import { roadSurface } from './textures';
@@ -17,10 +18,9 @@ import { Trees } from './trees';
 const CLOTHES = ['#4b5320', '#5a5a52', '#3d4a5c', '#6b5a44', '#2f3a2c', '#7a6e58', '#4a3d34', '#5c6b70', '#704a3a', '#3a3a3a'];
 
 interface Actor {
-  root: THREE.Group;
-  body: THREE.Mesh;
-  pack: THREE.Mesh;
-  gun: THREE.Mesh;
+  fig: Figure;
+  phase: number;
+  invKey?: string;
 }
 
 export class World3D {
@@ -270,18 +270,15 @@ export class World3D {
   private actorFor(s: Survivor): Actor {
     let a = this.actors.get(s.id);
     if (a) return a;
-    const root = new THREE.Group();
-    const cloth = new THREE.MeshLambertMaterial({ color: CLOTHES[s.id % CLOTHES.length] });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.05, 3, 8).translate(0, 0.78, 0), cloth);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6).translate(0, 1.62, 0), new THREE.MeshLambertMaterial({ color: 0xc9a487 }));
-    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.5, 0.42).translate(-0.27, 1.05, 0), new THREE.MeshLambertMaterial({ color: 0x4e4a36 }));
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.07, 0.07).translate(0.2, 1.05, 0.26), new THREE.MeshLambertMaterial({ color: 0x252525 }));
-    for (const m of [body, head, pack, gun]) { m.castShadow = true; root.add(m); }
-    this.scene.add(root);
-    a = { root, body, pack, gun };
+    const fig = new Figure();
+    fig.root.scale.setScalar(1.15);
+    this.scene.add(fig.root);
+    a = { fig, phase: s.id };
     this.actors.set(s.id, a);
     return a;
   }
+
+  private zFigures: { fig: Figure; phase: number }[] = [];
 
   /** Sun / moon, sky colour, fog and exposure from the clock and the weather. */
   private updateLighting(dt: number) {
@@ -363,6 +360,10 @@ export class World3D {
     if (fs?.alive && this.rig.dist < 400) {
       this.trees.cut.focus.value.set(fs.x, this.terrain.heightAt(fs.x, fs.y), fs.y);
       this.trees.cut.radius.value = 9 + this.rig.dist * 0.06;
+    } else if (this.rig.dist < 160) {
+      const t0 = this.rig.target;
+      this.trees.cut.focus.value.set(t0.x, this.terrain.heightAt(t0.x, t0.z), t0.z);
+      this.trees.cut.radius.value = 7 + this.rig.dist * 0.08;
     } else this.trees.cut.radius.value = 0;
     this.updateLighting(dt);
 
@@ -380,26 +381,54 @@ export class World3D {
     // survivors
     const near = this.rig.dist < 900;
     this.clock += dt;
-    this.fx.update(near, this.clock);
     const lit: Survivor[] = [];
+    const GAIT = { still: 0, crouch: 1, walk: 1, jog: 2, sprint: 3 } as const;
     for (const s of sim.survivors) {
       const a = this.actorFor(s);
-      a.root.visible = s.alive && near;
-      if (!s.alive) continue;
+      const r = a.fig.root;
+      const close = near && Math.hypot(s.x - this.rig.target.x, s.y - this.rig.target.z) < this.rig.dist * 1.6 + 80;
+      r.visible = s.alive && close;
+      if (!s.alive || !close) { if (s.light) lit.push(s); continue; }
       const y = this.terrain.heightAt(s.x, s.y);
-      a.root.position.set(s.x, y, s.y);
-      a.root.rotation.y = -s.heading;
-      const crouch = s.pace === 'crouch' || s.goal?.kind === 'hide';
+      r.position.set(s.x, y, s.y);
+      r.rotation.y = -s.heading;
+      const crouch = s.pace === 'crouch' || s.goal?.kind === 'hide' || (!!s.goal?.arrived && (s.goal.kind === 'overwatch' || s.goal.kind === 'ambush'));
       const sleeping = s.busyLabel === 'Sleeping' && sim.now < s.busyUntil;
-      a.root.scale.set(1.3, crouch ? 0.8 : 1.3, 1.3);
-      a.root.rotation.z = sleeping ? Math.PI / 2 : 0;
-      if (sleeping) a.root.position.y += 0.3;
-      a.pack.visible = s.inv.some((i) => ['schoolbag', 'tortilla', 'huntingpack', 'milpack', 'burlap'].includes(i.id));
-      a.gun.visible = s.inv.some((i) => ['shotgun', 'mosin', 'sks', 'akm', 'svd'].includes(i.id));
-      (a.body.material as THREE.MeshLambertMaterial).emissive.set(s.id === selected ? 0x3a2e10 : 0x000000);
+      const fighting = s.goal?.kind === 'fight' && s.pace === 'still';
+      const gait = s.convo || (sim.now < s.busyUntil) ? 0 : GAIT[s.pace];
+      a.phase += dt * Math.min(s.speed, 7) * 2.1 * sim.speed;
+      const invKey = s.inv.length + ':' + (s.inv[s.inv.length - 1]?.id ?? '');
+      if (a.invKey !== invKey) { a.invKey = invKey; a.fig.dress(lookFor(s.id, s.inv)); }
+      a.fig.pose({ gait, phase: a.phase, crouch, aim: fighting, sleep: sleeping, zombie: false, dead: false });
+      if (sleeping) r.rotation.y = -s.heading;
       if (s.light) lit.push(s);
     }
-    for (const [id, a] of this.actors) if (!sim.survivors[id]) { this.scene.remove(a.root); this.actors.delete(id); }
+    // the infected nearest the camera get full animated figures; the rest stay simple
+    const closeZ = near && this.rig.dist < 450 ? sim.horde.zombies
+      .filter((z) => (z.state !== 'dead' || sim.now - z.deadAt < 90000) && Math.hypot(z.x - this.rig.target.x, z.y - this.rig.target.z) < this.rig.dist * 0.9 + 40)
+      .sort((p, q) => Math.hypot(p.x - this.rig.target.x, p.y - this.rig.target.z) - Math.hypot(q.x - this.rig.target.x, q.y - this.rig.target.z))
+      .slice(0, 40) : [];
+    while (this.zFigures.length < closeZ.length) {
+      const fig = new Figure();
+      fig.root.scale.setScalar(1.15);
+      this.scene.add(fig.root);
+      this.zFigures.push({ fig, phase: this.zFigures.length });
+    }
+    this.zFigures.forEach((zf, k) => {
+      const z = closeZ[k];
+      zf.fig.root.visible = !!z;
+      if (!z) return;
+      const dead = z.state === 'dead';
+      zf.phase += dt * Math.max(z.speed, 0.2) * 2.3 * sim.speed;
+      zf.fig.root.position.set(z.x, this.terrain.heightAt(z.x, z.y), z.y);
+      zf.fig.root.rotation.y = -z.heading;
+      if ((zf as any).zid !== z.id) { (zf as any).zid = z.id; zf.fig.dress(lookFor(z.id, [], true, z.style)); }
+      const gait = dead ? 0 : z.state === 'chase' ? 3 : z.state === 'alert' || z.state === 'search' ? 1.6 : z.state === 'wander' ? 1 : 0;
+      zf.fig.pose({ gait, phase: zf.phase, crouch: false, aim: false, sleep: false, zombie: !dead, dead });
+    });
+    this.fx.skip = new Set(closeZ.map((z) => z.id));
+    this.fx.update(near, this.clock);
+    for (const [id, a] of this.actors) if (!sim.survivors[id]) { this.scene.remove(a.fig.root); this.actors.delete(id); }
 
     // bodies
     const seen = new Set<number>();
