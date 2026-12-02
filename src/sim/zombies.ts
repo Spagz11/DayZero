@@ -30,6 +30,8 @@ export interface Zombie {
   stateUntil: number;
   lastSeenAt: number;
   deadAt: number;
+  /** spawn cell (-1 for event spawns) */
+  cell: number;
   /** distance to the nearest survivor (cached) for level-of-detail */
   near: number;
   speed: number;
@@ -47,71 +49,97 @@ export interface HordeHost {
 
 const SPEED: Record<ZState, number> = { idle: 0, wander: 0.7, alert: 2.4, chase: 5.2, search: 1.8, dead: 0 };
 
+interface Cell {
+  spots: { x: number; y: number }[];
+  /** infected wanted here at density 1 */
+  want: number;
+  style: number;
+  /** real-ms timestamps of recent kills (they don't come straight back) */
+  kills: number[];
+  nextSpawn: number;
+}
+
+const CELL = 128;
+const ACTIVE_R = 340; // cells this close to a survivor are populated
+const SPAWN_MIN = 95; // never spawn closer than this to anyone
+const DESPAWN_R = 560;
+const RESPAWN_MS = 240000;
+const DENSITY: Record<string, number> = {
+  city: 0.11, town: 0.13, village: 0.17, industrial: 0.28, military: 0.45, airfield: 0.45, farm: 0.18,
+  hunting: 0.25, castle: 0.5, radio: 0.6, wreck: 0.5,
+};
+
 export class Horde {
   zombies: Zombie[] = [];
-  private homes: { x: number; y: number; style: number }[] = [];
+  private cells = new Map<number, Cell>();
   private nextId = 1;
+  private mult = 1;
+  private nextPass = 0;
 
   constructor(private host: HordeHost, seed: number) {
+    void seed;
+    // infected only ever appear in man-made places: around buildings, in yards and compounds
     const w = host.world;
-    const r = new Rng(seed + 9090);
-    // spawn homes: inside settlements, weighted by size, plus a few drifting in the countryside
-    w.settlements.forEach((s) => {
-      const n = ({ city: 80, town: 26, village: 8, industrial: 20, military: 28, airfield: 30, farm: 5, hunting: 1, castle: 3, radio: 6, wreck: 8 } as Record<string, number>)[s.kind] ?? 4;
-      const style = s.kind === 'military' || s.kind === 'airfield' || s.kind === 'radio' ? 1 : s.kind === 'industrial' || s.kind === 'wreck' ? 2 : s.kind === 'farm' ? 3 : 0;
-      for (let k = 0, t = 0; k < n && t < n * 10; t++) {
-        const a = r.range(0, Math.PI * 2), d = r.range(0, s.r * 0.9);
-        const x = s.x + Math.cos(a) * d, y = s.y + Math.sin(a) * d;
-        if (!this.walkable(x, y)) continue;
-        this.homes.push({ x, y, style: style === 0 && r.chance(0.15) ? 3 : style });
-        k++;
+    for (const b of w.buildings) {
+      if (b.type === 'radioMast' || b.type === 'busStop' || b.type === 'huntingStand') continue;
+      const st = w.settlements[b.settlement];
+      const kind = st?.kind ?? 'village';
+      const key = Math.floor(b.y / CELL) * 1000 + Math.floor(b.x / CELL);
+      let c = this.cells.get(key);
+      if (!c) {
+        const style = kind === 'military' || kind === 'airfield' || kind === 'radio' ? 1 : kind === 'industrial' || kind === 'wreck' ? 2 : kind === 'farm' ? 3 : 0;
+        c = { spots: [], want: 0, style, kills: [], nextSpawn: 0 };
+        this.cells.set(key, c);
       }
-    });
-    for (let k = 0, t = 0; k < 60 && t < 2000; t++) {
-      const x = r.range(100, MAP_METERS - 100), y = r.range(100, MAP_METERS - 100);
-      if (this.walkable(x, y)) { this.homes.push({ x, y, style: r.int(0, 3) }); k++; }
+      c.want += DENSITY[kind] ?? 0.15;
+      // a few spots round the outside of each building
+      for (let k = 0; k < 2; k++) {
+        const a = b.rot + (k ? Math.PI / 2 : 0) + (b.id % 2 ? Math.PI : 0);
+        const off = (k ? b.w : b.d) / 2 + 3;
+        const x = b.x + Math.cos(a) * off, y = b.y + Math.sin(a) * off;
+        if (this.walkable(x, y)) c.spots.push({ x, y });
+      }
     }
   }
 
   walkable(x: number, y: number) {
     if (x < 2 || y < 2 || x > MAP_METERS - 2 || y > MAP_METERS - 2) return false;
     const g = this.host.world.ground[tileIndexAt(x, y)];
-    return g !== Ground.Sea && g !== Ground.Lake && g !== Ground.Rock;
+    return g !== Ground.Sea && g !== Ground.Lake && g !== Ground.Rock && g !== Ground.River;
   }
 
-  /** Bring the population to `mult` x the default. */
+  /** Set the density (admin slider). Existing infected stay; new ones follow the new density. */
   populate(mult: number) {
-    const want = Math.round(this.homes.length * mult);
-    const alive = this.zombies;
-    while (alive.length < want) {
-      const h = this.homes[alive.length % this.homes.length];
-      alive.push(this.make(h));
-    }
-    if (alive.length > want) alive.length = want;
+    this.mult = mult;
+    if (mult <= 0) this.zombies = this.zombies.filter((z) => z.state === 'chase');
   }
 
-  private make(h: { x: number; y: number; style: number }): Zombie {
+  private make(x: number, y: number, style: number, cell: number): Zombie {
     const r = this.host.rng;
     return {
-      id: this.nextId++, x: h.x + r.range(-6, 6), y: h.y + r.range(-6, 6), heading: r.range(0, Math.PI * 2),
-      state: 'idle', target: -1, tx: h.x, ty: h.y, health: 60, homeX: h.x, homeY: h.y, style: h.style,
+      id: this.nextId++, x, y, heading: r.range(0, Math.PI * 2),
+      state: 'idle', target: -1, tx: x, ty: y, health: 60, homeX: x, homeY: y, style, cell,
       aware: {}, nextThink: r.range(0, 2000), attackAt: 0, stateUntil: 0, lastSeenAt: 0, deadAt: 0, near: 1e9, speed: 0,
     };
   }
 
   /** Extra infected (e.g. soldiers around a helicopter crash). */
   spawnAt(x: number, y: number, n: number, style: number) {
-    for (let k = 0; k < n; k++) {
-      const z = this.make({ x: x + this.host.rng.range(-20, 20), y: y + this.host.rng.range(-20, 20), style });
-      this.zombies.push(z);
-    }
+    for (let k = 0; k < n; k++) this.zombies.push(this.make(x + this.host.rng.range(-20, 20), y + this.host.rng.range(-20, 20), style, -1));
+  }
+
+  /** Called when an infected is put down: its area stays a little quieter for a while. */
+  killed(z: Zombie) {
+    this.cells.get(z.cell)?.kills.push(this.host.now);
   }
 
   alive() {
-    return this.zombies.filter((z) => z.state !== 'dead').length;
+    let n = 0;
+    for (const z of this.zombies) if (z.state !== 'dead') n++;
+    return n;
   }
 
-  /** A noise: zombies within range come to look. */
+  /** A noise: infected within range come to look. */
   hear(x: number, y: number, radius: number) {
     const r = this.host.rng;
     for (const z of this.zombies) {
@@ -126,23 +154,55 @@ export class Horde {
     }
   }
 
+  /** Spawn around survivors (out of their sight) and despawn where nobody is. */
+  private manage() {
+    const H = this.host;
+    const now = H.now;
+    const alive = H.survivors.filter((s) => s.alive);
+    // despawn the forgotten, clear old bodies
+    this.zombies = this.zombies.filter((z) => {
+      if (z.state === 'dead') return now - z.deadAt < 90000;
+      if (z.state === 'chase' || z.state === 'alert') return true;
+      return z.near < DESPAWN_R;
+    });
+    if (this.mult <= 0 || this.zombies.length > 700) return;
+    const count = new Map<number, number>();
+    for (const z of this.zombies) if (z.state !== 'dead') count.set(z.cell, (count.get(z.cell) ?? 0) + 1);
+    const seen = new Set<number>();
+    for (const s of alive) {
+      const c0x = Math.floor((s.x - ACTIVE_R) / CELL), c1x = Math.floor((s.x + ACTIVE_R) / CELL);
+      const c0y = Math.floor((s.y - ACTIVE_R) / CELL), c1y = Math.floor((s.y + ACTIVE_R) / CELL);
+      for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++) {
+        const key = cy * 1000 + cx;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const c = this.cells.get(key);
+        if (!c || !c.spots.length || now < c.nextSpawn) continue;
+        c.kills = c.kills.filter((t) => now - t < RESPAWN_MS);
+        const want = Math.min(6, Math.round(c.want * 0.7 * this.mult));
+        if ((count.get(key) ?? 0) + c.kills.length >= want) continue;
+        const spot = c.spots[Math.floor(H.rng.next() * c.spots.length)];
+        if (alive.some((o) => Math.hypot(o.x - spot.x, o.y - spot.y) < SPAWN_MIN)) continue;
+        this.zombies.push(this.make(spot.x, spot.y, c.style === 0 && H.rng.chance(0.15) ? 3 : c.style, key));
+        count.set(key, (count.get(key) ?? 0) + 1);
+        c.nextSpawn = now + 1500;
+      }
+    }
+  }
+
   update(dt: number) {
     const H = this.host;
     const now = H.now;
+    if (now >= this.nextPass) {
+      this.nextPass = now + 1000;
+      this.manage();
+    }
     for (const z of this.zombies) {
-      if (z.state === 'dead') {
-        // respawn at home after a while, out of sight
-        if (now - z.deadAt > 300000) {
-          const seen = H.survivors.some((s) => s.alive && Math.hypot(s.x - z.homeX, s.y - z.homeY) < 160);
-          if (!seen) Object.assign(z, this.make({ x: z.homeX, y: z.homeY, style: z.style }), { id: z.id });
-        }
-        continue;
-      }
+      if (z.state === 'dead') continue;
       if (now >= z.nextThink) {
         z.nextThink = now + 400 + H.rng.range(0, 150);
         z.near = 1e9;
         for (const s of H.survivors) if (s.alive) z.near = Math.min(z.near, Math.hypot(s.x - z.x, s.y - z.y));
-        // asleep when nobody is around (level of detail)
         if (z.near > 380 && z.state !== 'alert') { z.state = 'idle'; continue; }
         this.think(z, 0.45);
       }

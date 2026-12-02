@@ -179,6 +179,8 @@ export interface Survivor {
   // ---- Stage 5
   warmth: number; // 0 hypothermic .. 100 hot
   wet: number; // 0..1
+  /** infected seen recently (routes go round them) */
+  zSeen: { id: number; x: number; y: number; at: number }[];
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {
