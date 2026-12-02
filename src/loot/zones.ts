@@ -109,6 +109,8 @@ export interface AdminConfig {
   lootMultiplier: number;
   /** real minutes before an emptied building can respawn loot */
   respawnMinutes: number;
+  /** infected population multiplier */
+  zombieMultiplier: number;
 }
 
 export function cloneTables(t: LootTables): LootTables {
@@ -116,7 +118,7 @@ export function cloneTables(t: LootTables): LootTables {
 }
 
 export function defaultAdmin(): AdminConfig {
-  return { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30 };
+  return { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30, zombieMultiplier: 1 };
 }
 
 export function loadAdmin(): AdminConfig {
@@ -130,6 +132,7 @@ export function loadAdmin(): AdminConfig {
       zoneGrid: a.zoneGrid ?? null,
       lootMultiplier: a.lootMultiplier ?? 1,
       respawnMinutes: a.respawnMinutes ?? 30,
+      zombieMultiplier: a.zombieMultiplier ?? 1,
     };
   } catch {
     return defaultAdmin();

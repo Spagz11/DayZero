@@ -97,8 +97,12 @@ export class Trees {
         .replace('#include <common>', '#include <common>\nvarying vec3 vCutPos; uniform vec3 cutFocus; uniform float cutRadius;')
         .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
           if (cutRadius > 0.0) {
-            float dxz = length(vCutPos.xz - cutFocus.xz);
-            if (dxz < cutRadius && vCutPos.y > cutFocus.y + 2.2) discard;
+            // clear a tunnel along the line of sight from the camera to the followed survivor
+            vec3 ca = cutFocus + vec3(0.0, 1.0, 0.0);
+            vec3 cb = cameraPosition - ca;
+            float ct = clamp(dot(vCutPos - ca, cb) / dot(cb, cb), 0.0, 1.0);
+            float cd = length(vCutPos - (ca + ct * cb));
+            if (cd < cutRadius && vCutPos.y > cutFocus.y + 1.8) discard;
           }`);
     };
   }

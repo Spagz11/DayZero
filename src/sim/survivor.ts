@@ -75,7 +75,19 @@ export interface Memory {
 export type GoalKind =
   | 'travel' | 'loot' | 'water' | 'rest' | 'approach' | 'talk' | 'avoid' | 'hide' | 'follow'
   | 'investigate' | 'lootBody' | 'wander' | 'idle'
-  | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt';
+  | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt'
+  | 'fight' | 'flee';
+
+export interface Combat {
+  target: number; // survivor id or zombie id
+  zombie: boolean;
+  since: number; // real ms
+  lastSeen: number; // real ms
+  lastX: number;
+  lastY: number;
+  nextAttack: number; // real ms
+  reason: string;
+}
 
 export type AmbitionKind =
   | 'gearUp' | 'military' | 'bandit' | 'watcher' | 'revenge' | 'company' | 'woodsman' | 'settle' | 'samaritan';
@@ -156,6 +168,14 @@ export interface Survivor {
   /** set when robbed while asleep; discovered on waking */
   betrayedBy: number;
   nextAmbitionCheck: number; // real ms
+  // ---- Stage 3
+  bleeding: number; // health lost per second
+  infection: number; // 0..1
+  ammo: Record<string, number>;
+  kills: { z: number; s: number };
+  combat: Combat | null;
+  lastHurtBy: number; // survivor id, -2 infected, -1 none
+  lastHurtAt: number; // real ms
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {

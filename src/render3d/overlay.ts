@@ -61,6 +61,17 @@ export class Overlay {
       }
     }
 
+    // the infected, as small markers when zoomed out
+    if (dist >= 900) {
+      for (const z of sim.horde.zombies) {
+        if (z.state === 'dead') continue;
+        const g = view.project(z.x, view.groundAt(z.x, z.y), z.y);
+        if (g.behind || g.x < 0 || g.y < 0 || g.x > this.w || g.y > this.h) continue;
+        ctx.fillStyle = z.state === 'chase' ? 'rgba(220,60,40,0.95)' : 'rgba(120,30,24,0.7)';
+        ctx.fillRect(g.x - 1.5, g.y - 1.5, 3, 3);
+      }
+    }
+
     // survivors
     this.hits = [];
     const now = sim.now;

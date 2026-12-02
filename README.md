@@ -16,6 +16,20 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 4 (Stage 3: the infected and combat)
+- **The infected:** ~150 runners spread through towns, the industrial zone, the military base and farms.
+  They notice survivors by sight and sound, sprint after them, lose them when line of sight breaks,
+  come running to gunshots, and respawn over time. Population adjustable in the admin console.
+- **Fighting:** survivors fight the infected with melee weapons or guns, or run. Guns use real ammo
+  (9mm, 12ga, 7.62), make noise heard hundreds of metres away, and miss more at range, at night and
+  when shooting at moving targets. Tracers, muzzle flashes and blood.
+- **Injuries:** bleeding (bandages and rags), infection from bites (antibiotics), death by blood loss.
+- **Firefights:** bandits shoot armed targets, robbers may fire on fleeing victims, standoffs can erupt,
+  revenge-seekers shoot on sight, frightened people panic-fire, groups return fire to cover each other.
+  Killers are remembered (and hunted) by their victims and the victims' friends.
+- **Reactions to gunfire:** distant shots scare cautious survivors away and draw vultures in.
+- **Fixes:** no more back-and-forth shuffling, survivors finish the loot trip they started, easier tapping.
+
 ## Version 3 (Phase 2: the brain)
 - **Aims and plans:** every survivor picks a long-term aim from personality, gear and history
   (gear up, raid the military base, banditry, keep watch from high ground, revenge, find company, live off

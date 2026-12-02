@@ -1,6 +1,7 @@
 // HUD, survivor panel, survivor list, event log.
 
 import { ITEM_BY_ID, itemName } from '../loot/items';
+import { GUNS, bestGun, bestMelee } from '../sim/weapons';
 import type { LogEntry, Sim } from '../sim/sim';
 import { fmtDuration } from '../sim/sim';
 import { archetypeDesc, fullName, Survivor } from '../sim/survivor';
@@ -75,7 +76,7 @@ export class UI {
     const dark = sim.dark;
     const phase = dark > 0.95 ? 'Night' : dark > 0.05 ? (clockString(sim.gameTime) < '12' ? 'Dawn' : 'Dusk') : 'Day';
     $('clock-weather').textContent = `${phase} · ${weatherLabel(sim.weather)}`;
-    $('alive').textContent = `${sim.survivors.filter((s) => s.alive).length} alive`;
+    $('alive').textContent = `${sim.survivors.filter((s) => s.alive).length} alive · ${sim.horde.alive()} infected`;
   }
 
   render(force = false) {
@@ -108,6 +109,18 @@ export class UI {
     const activity = !s.alive ? 'Dead. Waiting to wash up on the coast…' : s.busyLabel && sim.now < s.busyUntil ? s.busyLabel : s.goal?.label ?? 'Standing still';
     const inv = new Map<string, number>();
     for (const it of s.inv) inv.set(it.id, (inv.get(it.id) ?? 0) + 1);
+    const gun = bestGun(s.inv, s.ammo);
+    const guns = s.inv.filter((i) => GUNS[i.id]).map((i) => GUNS[i.id]);
+    const armed = [
+      ...guns.map((g) => `<span class="tag ${g === gun ? 'good' : ''}">${itemName(g.id)} · ${s.ammo[g.cal] ?? 0} rounds</span>`),
+      `<span class="tag">${bestMelee(s.inv).name === 'fists' ? 'Bare fists' : itemName(bestMelee(s.inv).id)}</span>`,
+    ].join('');
+    const status = [
+      s.bleeding > 0 ? `<span class="tag bad">Bleeding${s.bleeding > 0.6 ? ' heavily' : ''}</span>` : '',
+      s.infection > 0 ? `<span class="tag bad">Infected (${Math.round(s.infection * 100)}%)</span>` : '',
+      s.combat ? `<span class="tag bad">In combat</span>` : '',
+      s.health < 40 ? `<span class="tag bad">Badly hurt</span>` : '',
+    ].join('');
     const invHtml = [...inv.entries()]
       .sort((a, b) => (ITEM_BY_ID[b[0]]?.rarity ?? 0) - (ITEM_BY_ID[a[0]]?.rarity ?? 0))
       .map(([id, n]) => `<span class="tag">${itemName(id)}${n > 1 ? ` ×${n}` : ''}</span>`).join('') || '<span class="sub">Nothing</span>';
@@ -142,6 +155,7 @@ export class UI {
       <div class="kicker">${s.archetype} · Life #${s.lives}</div>
       <div class="sub">${archetypeDesc(s.archetype)}</div>
       <div class="activity">${esc(activity)}</div>
+      ${status ? `<div class="tags" style="margin-top:6px">${status}</div>` : ''}
       ${s.thought ? `<div class="thought">“${esc(s.thought)}”</div>` : ''}
       ${aim}
       ${group}
@@ -149,6 +163,8 @@ export class UI {
         ${bar('Health', s.health, '#b3412f')}${bar('Water', s.water, '#5a86a8')}${bar('Food', s.food, '#b08a3e')}${bar('Energy', s.energy, '#7f9a52')}
         ${bar('Fear', s.fear * 100, '#8a6aa8')}${bar('Morale', s.morale * 100, '#c8a24a')}
       </div><div class="sub" style="margin-top:6px">Alive for ${alive} · ${s.pace} · ${s.light ? 'flashlight on' : 'no light'}</div></div>
+      <div class="section"><h4>Armed with</h4><div class="tags">${armed}</div>
+        <div class="sub" style="margin-top:6px">Kills: ${s.kills.z} infected · ${s.kills.s} survivors</div></div>
       <div class="section"><h4>Inventory</h4><div class="tags">${invHtml}</div></div>
       <div class="section"><h4>People</h4>${people}</div>
       <div class="section"><h4>What they know</h4>
@@ -176,8 +192,8 @@ export class UI {
     const sim = this.sim;
     const sel = this.selected >= 0 ? sim.survivors[this.selected] : null;
     const f = this.logFilter;
-    const chips = (['all', 'talk', 'event', 'loot', 'death'] as const)
-      .map((k) => `<button class="chip ${f === k ? 'on' : ''}" data-act="filter" data-f="${k}">${k === 'all' ? 'All' : k === 'talk' ? 'Talk' : k === 'event' ? 'Events' : k === 'loot' ? 'Loot' : 'Deaths'}</button>`).join('');
+    const chips = (['all', 'talk', 'event', 'combat', 'loot', 'death'] as const)
+      .map((k) => `<button class="chip ${f === k ? 'on' : ''}" data-act="filter" data-f="${k}">${k === 'all' ? 'All' : k === 'talk' ? 'Talk' : k === 'event' ? 'Events' : k === 'combat' ? 'Combat' : k === 'loot' ? 'Loot' : 'Deaths'}</button>`).join('');
     const only = sel ? `<button class="chip ${this.logOnlySelected ? 'on' : ''}" data-act="only">Only ${esc(sel.first)}</button>` : '';
     const out: string[] = [];
     for (let i = sim.log.length - 1; i >= 0 && out.length < 250; i--) {

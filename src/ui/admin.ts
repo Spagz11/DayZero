@@ -127,6 +127,8 @@ export class Admin {
     const items = this.sim.world.buildings.reduce((a, b) => a + b.loot.length, 0);
     return `
       <div class="card"><h3>Loot amount</h3>
+        <div class="toggle"><span>Infected population</span><b>${(c.zombieMultiplier ?? 1).toFixed(1)}× · ${this.sim.horde.alive()} alive</b></div>
+        <input type="range" min="0" max="3" step="0.1" value="${c.zombieMultiplier ?? 1}" data-a="zmult" />
         <div class="toggle"><span>Global loot multiplier</span><b>${c.lootMultiplier.toFixed(1)}×</b></div>
         <input type="range" min="0" max="3" step="0.1" value="${c.lootMultiplier}" data-a="mult" />
         <div class="toggle"><span>Loot respawn time (real minutes)</span><b>${c.respawnMinutes}</b></div>
@@ -154,6 +156,7 @@ export class Admin {
     else if (a === 'add' && el.value) t.items[el.value] = 3;
     else if (a === 'mult') this.cfg.lootMultiplier = parseFloat(el.value);
     else if (a === 'respawnMin') this.cfg.respawnMinutes = parseInt(el.value);
+    else if (a === 'zmult') { this.cfg.zombieMultiplier = parseFloat(el.value); this.sim.horde.populate(this.cfg.zombieMultiplier); }
     else return;
     this.persist();
     this.render();
@@ -216,7 +219,7 @@ export class Admin {
         return;
       case 'resetAll':
         if (confirm('Reset all loot tables, zones and settings to default?')) {
-          const d = { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30 };
+          const d = { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30, zombieMultiplier: 1 };
           Object.assign(this.cfg, d);
           this.sim.world.zones.set(this.sim.world.zonesDefault);
           this.persist();

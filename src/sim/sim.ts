@@ -16,6 +16,8 @@ import {
   ARCHETYPES, AmbitionKind, Goal, GoalKind, PersonMemory, Survivor, emptyMemory, fullName, makeTraits, routeFor,
 } from './survivor';
 import { Hotspot, analyseTerrain } from './tactics';
+import { BOX_ROUNDS, GunDef, bestGun, bestMelee } from './weapons';
+import { Horde, Zombie } from './zombies';
 
 export interface Group {
   id: number;
@@ -27,7 +29,7 @@ import { GAME_DAY, WeatherState, darkness, moonLight, newWeather, updateWeather 
 
 export interface LogEntry {
   t: number; // game time
-  kind: 'talk' | 'event' | 'loot' | 'death' | 'system';
+  kind: 'talk' | 'event' | 'loot' | 'death' | 'system' | 'combat';
   who: number[];
   text: string;
 }
@@ -46,7 +48,7 @@ interface Sound {
   x: number;
   y: number;
   r: number;
-  kind: 'speech' | 'door' | 'shout';
+  kind: 'speech' | 'door' | 'shout' | 'gunshot';
   src: number;
   at: number;
 }
@@ -73,6 +75,7 @@ const TYPE_VALUE: Record<string, number> = {
 };
 
 const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
+const GUNS_BY_CAL: Record<string, string[]> = { ammo9: ['makarov'], ammo12: ['shotgun'], ammo762: ['mosin', 'sks', 'akm', 'svd'] };
 
 export class Sim {
   world: WorldData;
@@ -97,6 +100,11 @@ export class Sim {
   groups = new Map<number, Group>();
   private nextGroup = 1;
   private lastStake = new Map<number, number>();
+  horde: Horde;
+  /** recent shots, for tracers */
+  shots: { x1: number; y1: number; x2: number; y2: number; at: number; hit: boolean }[] = [];
+  /** blood on the ground */
+  blood: { x: number; y: number; at: number }[] = [];
   onLog?: (e: LogEntry) => void;
 
   constructor(world: WorldData, admin: AdminConfig) {
@@ -109,6 +117,8 @@ export class Sim {
     }
     this.findSpawnPoints();
     this.hotspots = analyseTerrain(world, (x, y) => this.placeName(x, y));
+    this.horde = new Horde(this, world.seed);
+    this.horde.populate(admin.zombieMultiplier ?? 1);
   }
 
   // ---------------------------------------------------------------- setup
@@ -169,6 +179,7 @@ export class Sim {
         convo: 0, lives: 1, lifeStart: this.gameTime, totalTime: 0, light: false,
         nextThink: this.rng.range(0, 2000), nextPerceive: this.rng.range(0, 500), stuck: 0, lastX: 0, lastY: 0, needPath: false,
         fear: 0.25, morale: 0.55, ambition: null, group: 0, grudges: [], betrayedBy: -1, nextAmbitionCheck: this.rng.range(3000, 15000),
+        bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0,
       };
       this.placeAtSpawn(s);
       // stagger starting needs so they don't all behave identically
@@ -181,12 +192,17 @@ export class Sim {
   }
 
   private placeAtSpawn(s: Survivor) {
-    const p = this.rng.pick(this.spawnPoints);
+    let p = this.rng.pick(this.spawnPoints);
+    for (let k = 0; k < 20 && this.horde && this.horde.zombies.some((z) => z.state !== 'dead' && Math.hypot(z.x - p.x, z.y - p.y) < 90); k++) p = this.rng.pick(this.spawnPoints);
     s.x = p.x + this.rng.range(-6, 6);
     s.y = p.y + this.rng.range(-6, 6);
     s.lastX = s.x;
     s.lastY = s.y;
     s.inv = [{ id: 'rag', cond: 1 }];
+    s.ammo = {};
+    s.bleeding = 0;
+    s.infection = 0;
+    s.combat = null;
     if (this.rng.chance(0.4)) s.inv.push({ id: this.rng.pick(['apple', 'soda', 'crackers']), cond: 1 });
     if (this.rng.chance(0.15)) s.inv.push({ id: 'flare', cond: 1 });
   }
@@ -305,6 +321,8 @@ export class Sim {
     const dtGame = dt * TIME_SCALE;
     this.gameTime += dtGame;
     updateWeather(this.weather, dtGame, this.rng);
+    this.horde.update(dt);
+    if (this.shots.length && this.now - this.shots[0].at > 400) this.shots = this.shots.filter((x) => this.now - x.at < 400);
 
     this.sounds = this.sounds.filter((x) => this.now - x.at < 600);
     let paths = 0;
@@ -371,16 +389,48 @@ export class Sim {
     s.fear = clamp(s.fear + (baseFear - s.fear) * dt * 0.015, 0, 1);
     const baseMorale = clamp(0.42 + Math.min(this.gearScore(s), 10) * 0.03 + (s.group ? 0.15 : 0) - (s.water < 25 ? 0.2 : 0) - (s.food < 25 ? 0.15 : 0) - (s.health < 50 ? 0.15 : 0), 0, 1);
     s.morale = clamp(s.morale + (baseMorale - s.morale) * dt * 0.006, 0, 1);
-    if (s.health <= 0) this.die(s, s.water <= 0 ? 'thirst' : s.food <= 0 ? 'starvation' : 'exhaustion');
+    // wounds and infection
+    if (s.bleeding > 0) {
+      s.health -= s.bleeding * dt;
+      s.bleeding = Math.max(0, s.bleeding - dt * (s.bleeding < 0.35 ? 0.012 : 0.005)); // small cuts clot on their own
+    }
+    if (s.infection > 0) {
+      s.infection = Math.min(1, s.infection + dt * 0.0016);
+      s.health -= s.infection * 0.08 * dt;
+      if (s.infection > 0.4 && this.rng.chance(dt * 0.01)) this.think(s, 'Burning up… the bite. It\'s the bite.');
+    }
+    if (s.health <= 0) {
+      const by = this.now - s.lastHurtAt < 60000 ? s.lastHurtBy : -1;
+      this.die(s, s.bleeding > 0 ? 'blood loss' : s.infection > 0.3 ? 'infection' : s.water <= 0 ? 'thirst' : s.food <= 0 ? 'starvation' : 'exhaustion', by);
+    }
   }
 
-  private die(s: Survivor, cause: string) {
+  private die(s: Survivor, cause: string, killer = -1) {
     s.alive = false;
     s.health = 0;
     this.endConvo(s);
     const place = this.placeName(s.x, s.y);
-    this.bodies.push({ id: this.nextBody++, survivor: s.id, name: fullName(s), x: s.x, y: s.y, t: this.gameTime, inv: s.inv });
+    const inv = s.inv;
+    for (const [cal, n] of Object.entries(s.ammo)) for (let k = 0; k < Math.ceil(n / BOX_ROUNDS[cal]); k++) inv.push({ id: cal, cond: 1 });
+    this.bodies.push({ id: this.nextBody++, survivor: s.id, name: fullName(s), x: s.x, y: s.y, t: this.gameTime, inv });
     s.inv = [];
+    s.ammo = {};
+    s.combat = null;
+    s.bleeding = 0;
+    s.infection = 0;
+    const K = killer >= 0 ? this.survivors[killer] : null;
+    if (K) {
+      K.kills.s++;
+      const m = this.personMem(s, K);
+      m.trust = -1;
+      m.note = 'killed me';
+      if (!s.grudges.includes(K.id)) s.grudges.push(K.id);
+      this.personMem(K, s).note = 'I killed them';
+      // friends who saw it want revenge too
+      for (const mate of this.mates(s)) {
+        if (Math.hypot(mate.x - s.x, mate.y - s.y) < 250 && !mate.grudges.includes(K.id)) { mate.grudges.push(K.id); this.personMem(mate, K).note = `killed ${s.first}`; }
+      }
+    }
     s.mem.deaths.push({ x: s.x, y: s.y, t: this.gameTime, cause, settlement: this.settlementOf(s.x, s.y) });
     s.totalTime += this.gameTime - s.lifeStart;
     s.respawnAt = this.now + 20000;
@@ -393,7 +443,10 @@ export class Sim {
       if (Math.hypot(m.x - s.x, m.y - s.y) < 200) this.think(m, `${s.first}… no. Not ${s.first}.`);
     }
     if (s.group) this.leaveGroup(s, 'died', true);
-    this.addLog('death', [s.id], `${fullName(s)} died of ${cause} in ${place} after ${fmtDuration(this.gameTime - s.lifeStart)}.`);
+    const life = fmtDuration(this.gameTime - s.lifeStart);
+    if (K) this.addLog('death', [s.id, K.id], `${fullName(s)} was ${cause === 'a beating' ? 'beaten to death' : 'killed'} by ${fullName(K)} near ${place} after ${life}.`);
+    else if (cause === 'the infected') this.addLog('death', [s.id], `${fullName(s)} was torn apart by the infected in ${place} after ${life}.`);
+    else this.addLog('death', [s.id], `${fullName(s)} died of ${cause} in ${place} after ${life}.`);
   }
 
   private respawn(s: Survivor) {
@@ -494,6 +547,10 @@ export class Sim {
       const d = Math.hypot(snd.x - s.x, snd.y - s.y);
       if (d > snd.r * mask) continue;
       const o = this.survivors[snd.src];
+      if (snd.kind === 'gunshot') {
+        this.hearGunshot(s, o, d, snd.r);
+        continue;
+      }
       if (snd.kind !== 'door') {
         // a voice makes you aware of the speaker
         if ((s.aware[o.id] ?? 0) < 1 && d < snd.r * 0.6 * mask) {
@@ -514,6 +571,31 @@ export class Sim {
       this.reactToSound(s, bx, by, what);
     }
     s.mem.beliefs = s.mem.beliefs.filter((b) => this.gameTime - b.t < 3600 * 3).slice(-20);
+
+    // --- the infected
+    const zr = Math.min(range, 75);
+    let chasing = 0;
+    for (const z of this.horde.zombies) {
+      if (z.state === 'dead') continue;
+      const d = Math.hypot(z.x - s.x, z.y - s.y);
+      if (d > zr) continue;
+      if (z.state === 'chase' && z.target === s.id) { chasing++; continue; }
+      if (d > 45 || lineOfSight(w, s.x, s.y, eye, z.x, z.y, 1.6) < 0.2) continue;
+      // a lone infected near where I'm going: deal with it quietly, or steer clear
+      const g = s.goal;
+      if (!s.combat && g && (g.kind === 'loot' || g.kind === 'water') && Math.hypot(z.x - g.x, z.y - g.y) < 30) {
+        const others = this.horde.zombies.filter((q) => q !== z && q.state !== 'dead' && Math.hypot(q.x - z.x, q.y - z.y) < 30).length;
+        if (others === 0 && bestMelee(s.inv).dmg >= 22 && s.traits.bravery > 0.35 && s.health > 50) {
+          this.startFight(s, z.id, true, 'clearing the way');
+          this.think(s, 'One of them by the door. Quietly now…');
+        } else if (!s.mem.avoid.some((a) => Math.hypot(a.x - z.x, a.y - z.y) < 30)) {
+          s.mem.avoid.push({ x: z.x, y: z.y, r: 35, until: this.gameTime + 1800, why: others ? 'infected there' : 'an infected there' });
+          this.think(s, others ? `Infected around ${this.placeName(z.x, z.y)}. Find another way.` : 'An infected. Go around.');
+          s.goal = null;
+        }
+      }
+    }
+    if (chasing && !s.convo && s.goal?.kind !== 'fight' && s.goal?.kind !== 'flee') this.reactToZombies(s, this.chasers(s));
 
     // --- bodies
     for (const b of this.bodies) {
@@ -586,7 +668,9 @@ export class Sim {
     const theirBackup = this.mates(o).filter((x) => Math.hypot(x.x - o.x, x.y - o.y) < 50).length;
     const crooked = T.greed * (1 - T.honesty);
     const fear = s.fear;
-    const scores: Record<'talk' | 'hide' | 'avoid' | 'follow' | 'ignore' | 'holdup', number> = {
+    if (s.combat) return;
+    const scores: Record<'talk' | 'hide' | 'avoid' | 'follow' | 'ignore' | 'holdup' | 'shoot', number> = {
+      shoot: this.shootScore(s, o, m, threat, gearEnvy, theyFaceMe, follower),
       holdup: !armed || threat > 0.45 ? -9 : 0.1 + crooked * 1.3 + gearEnvy * 0.4 + (a?.kind === 'bandit' ? 0.45 : 0) + (lyingInWait ? 0.6 : 0)
         + (isRevengeTarget ? 1.2 : 0) + (s.morale < 0.25 ? 0.15 : 0) - theirBackup * 0.5 - fear * 0.4 - (follower ? 0.4 : 0) + n(),
       talk: T.sociability * 0.8 + desperate * 0.7 + m.trust * 0.7 - T.caution * 0.5 - threat * 0.5 + (theyKnow ? 0.15 : -0.1) - dark * 0.3 + n(),
@@ -595,7 +679,7 @@ export class Sim {
       follow: T.greed * 0.5 * gearEnvy + (1 - T.honesty) * 0.3 * gearEnvy + (theyKnow ? -0.5 : 0.1) - T.caution * 0.2 + n(),
       ignore: 0.25 + T.bravery * 0.15 - T.caution * 0.2 + (s.goal?.kind === 'water' && s.water < 30 ? 0.3 : 0) + n(),
     };
-    scores.hide += fear * 0.5 + (watching || lyingInWait ? 0.3 : 0);
+    scores.hide += fear * 0.3 + (watching || lyingInWait ? 0.3 : 0);
     scores.avoid += fear * 0.4 + (isRevengeTarget ? -0.6 : 0);
     scores.talk += (a?.kind === 'company' ? 0.35 : 0) + (a?.kind === 'samaritan' ? 0.2 : 0) - (follower ? 0.5 : 0) - (isRevengeTarget ? 2 : 0) - (s.grudges.includes(o.id) ? 1 : 0);
     scores.follow += isRevengeTarget && !armed ? 0.7 : 0;
@@ -607,6 +691,11 @@ export class Sim {
 
     const where = this.placeName(o.x, o.y);
     switch (choice) {
+      case 'shoot':
+        this.think(s, isRevengeTarget || s.grudges.includes(o.id) ? `${o.first}. This ends now.` : threat > 0.35 ? 'Armed. Them or me.' : 'Easy pickings.');
+        this.addLog('combat', [s.id, o.id], `${s.first} opens fire on ${o.first} near ${where}.`);
+        this.startFight(s, o.id, false, 'opened fire');
+        break;
       case 'holdup':
         this.think(s, isRevengeTarget ? `${o.first}. Finally.` : lyingInWait ? 'Here we go. Nice and easy.' : `${name} looks easy. Let's see what they're carrying.`);
         this.setGoal(s, 'holdup', o.x, o.y, `Moving in on ${this.callName(s, o)}`, 1.7, o.id, this.now + 60000);
@@ -698,6 +787,13 @@ export class Sim {
         if (g.arrived) this.think(s, g.kind === 'ambush' ? 'Nobody\'s coming. Move on.' : 'Time to move.');
         s.goal = null;
       } else return;
+    }
+    if (g?.kind === 'fight') return;
+    if (g?.kind === 'flee') {
+      if ((g.until && this.now > g.until) || (!s.path.length && !s.needPath && Math.hypot(g.x - s.x, g.y - s.y) < 8)) {
+        if (!this.chasers(s).length) { s.goal = null; this.think(s, 'Lost them… I think.'); } else this.reactToZombies(s, this.chasers(s));
+      }
+      return;
     }
     const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody', 'holdup'].includes(g.kind);
     if (reactive && g!.until && this.now > g!.until) s.goal = null;
@@ -854,6 +950,29 @@ export class Sim {
   }
 
   private consume(s: Survivor) {
+    if (s.bleeding > 0 && !this.chasers(s).length) {
+      const it = s.inv.find((i) => i.id === 'bandage') ?? s.inv.find((i) => i.id === 'rag');
+      if (it) {
+        s.inv.splice(s.inv.indexOf(it), 1);
+        if (it.id === 'bandage' || this.rng.chance(0.7)) s.bleeding = 0; else s.bleeding *= 0.4;
+        s.busyUntil = this.now + 4000;
+        s.busyLabel = it.id === 'bandage' ? 'Bandaging a wound' : 'Tying rags around a wound';
+        this.think(s, s.bleeding ? 'Still bleeding… need a proper bandage.' : 'Bleeding\'s stopped. Thank God.');
+        return;
+      }
+      if (s.bleeding > 0.5 && this.rng.chance(0.2)) this.think(s, 'I\'m bleeding out. Need rags, anything!');
+    }
+    if (s.infection > 0.12) {
+      const it = s.inv.find((i) => i.id === 'antibiotics');
+      if (it) {
+        s.inv.splice(s.inv.indexOf(it), 1);
+        s.infection = 0;
+        s.busyUntil = this.now + 2500;
+        s.busyLabel = 'Taking antibiotics';
+        this.addLog('event', [s.id], `${s.first} beats the infection with antibiotics.`);
+        return;
+      }
+    }
     if (s.water < 65) {
       const it = s.inv.find((i) => ITEM_BY_ID[i.id]?.cat === 'drink' && !(ITEM_BY_ID[i.id]?.refillWater && i.cond <= 0));
       if (it) {
@@ -1092,6 +1211,7 @@ export class Sim {
 
   private act(s: Survivor, dt: number) {
     if (s.convo) { s.pace = 'still'; return; }
+    if (s.goal?.kind === 'fight') { this.combatAct(s, dt); return; }
     if (this.now < s.busyUntil) { s.pace = 'still'; return; }
     if (s.busyLabel) this.finishBusy(s);
     const g = s.goal;
@@ -1111,7 +1231,8 @@ export class Sim {
     else if (g.kind === 'holdup') {
       const o = this.survivors[g.target!];
       const dd = Math.hypot(g.x - s.x, g.y - s.y);
-      pace = dd > 70 ? 'jog' : (o && (o.aware[s.id] ?? 0) < 1) ? 'crouch' : 'walk';
+      const slow = o && o.speed < 2;
+      pace = dd > 70 || !slow ? 'jog' : (o && (o.aware[s.id] ?? 0) < 1) ? 'crouch' : 'walk';
     } else if (g.kind === 'escort') {
       const L = this.survivors[g.target!];
       const dd = Math.hypot(L.x - s.x, L.y - s.y);
@@ -1127,7 +1248,10 @@ export class Sim {
     // a leader waits for stragglers
     const grp = this.groupOf(s);
     if (grp && grp.leader === s.id && pace === 'jog' && this.mates(s).some((m) => Math.hypot(m.x - s.x, m.y - s.y) > 70)) pace = 'walk';
+    if (g.kind === 'flee') pace = s.energy > 8 ? 'sprint' : 'jog';
     if (s.energy < 15 && pace === 'jog') pace = 'walk';
+    // nervous near the infected: slow down and stay low
+    if (pace === 'jog' && g.kind !== 'flee' && s.traits.caution > 0.55 && this.horde.zombies.some((z) => z.state !== 'dead' && z.state !== 'chase' && Math.hypot(z.x - s.x, z.y - s.y) < 40)) pace = 'crouch';
     s.pace = pace;
     s.light = dark > 0.6 && pace !== 'crouch' && pace !== 'still' && this.has(s, (id) => !!ITEM_BY_ID[id]?.light)
       && !(T.caution > 0.8 && dark < 0.95);
@@ -1246,6 +1370,9 @@ export class Sim {
       case 'escort':
         s.path = [];
         return;
+      case 'flee':
+        s.path = [];
+        return;
       case 'hunt':
         this.think(s, `No sign of ${this.survivors[g.target!]?.first}. They were here, though.`);
         s.goal = null;
@@ -1303,9 +1430,9 @@ export class Sim {
           const curBest = Math.max(0, ...s.inv.map((i) => ITEM_BY_ID[i.id]?.capacity ?? 0));
           return (d.capacity ?? 0) > curBest ? 12 : 0;
         }
-        case 'medical': return this.count(s, 'medical') < 4 ? 6 : 0;
+        case 'medical': return s.bleeding > 0 || (id === 'antibiotics' && s.infection > 0) ? 12 : this.count(s, 'medical') < 4 ? 6 : 0;
         case 'weapon': return s.inv.some((i) => ITEM_BY_ID[i.id]?.cat === 'weapon') ? 2 + d.rarity : 9 + T.bravery * 2 - (s.archetype === 'Good Samaritan' ? 4 : 0);
-        case 'ammo': return s.inv.filter((i) => i.id === id).length < 3 ? 4 : 0;
+        case 'ammo': return s.inv.some((i) => GUNS_BY_CAL[id]?.includes(i.id)) ? ((s.ammo[id] ?? 0) < 60 ? 9 : 1) : (s.inv.filter((i) => i.id === id).length < 2 ? 2 + T.greed : 0);
         case 'clothing': return s.inv.some((i) => i.id === id) ? 0 : s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === 'clothing').length < 2 ? 5 + d.rarity : 1;
         case 'tool':
           if (d.opener && !s.inv.some((i) => ITEM_BY_ID[i.id]?.opener)) return 8;
@@ -1331,6 +1458,7 @@ export class Sim {
       pile.splice(pile.indexOf(it), 1);
       taken.push(it.id);
     }
+    this.convertAmmo(s);
     return taken;
   }
 
@@ -1559,6 +1687,330 @@ export class Sim {
     }
     s.convo = 0;
     if (s.goal?.kind === 'talk') s.goal = null;
+  }
+
+  // ================================================================ Stage 3: combat, injuries, the infected
+
+  zombieHit(z: Zombie, s: Survivor) {
+    if (!s.alive) return;
+    if (this.rng.chance(0.45)) return; // swing missed
+    const dmg = this.rng.range(4, 9);
+    this.hurt(s, dmg, 'the infected', -2, { bleed: this.rng.chance(0.18) ? this.rng.range(0.1, 0.3) : 0, infect: this.rng.chance(0.05) });
+    if (s.alive && s.goal?.kind !== 'fight' && s.goal?.kind !== 'flee') this.reactToZombies(s, this.chasers(s));
+  }
+
+  /** Infected currently chasing this survivor. */
+  chasers(s: Survivor): Zombie[] {
+    return this.horde.zombies.filter((z) => z.state === 'chase' && z.target === s.id && Math.hypot(z.x - s.x, z.y - s.y) < 70);
+  }
+
+  hurt(s: Survivor, dmg: number, cause: string, by: number, opts: { bleed?: number; infect?: boolean } = {}) {
+    if (!s.alive) return;
+    s.health -= dmg;
+    if (opts.bleed) s.bleeding = Math.min(2.5, s.bleeding + opts.bleed);
+    if (opts.infect && s.infection === 0) s.infection = 0.02;
+    s.lastHurtBy = by;
+    s.lastHurtAt = this.now;
+    s.fear = clamp(s.fear + dmg / 120, 0, 1);
+    s.morale = clamp(s.morale - dmg / 300, 0, 1);
+    this.blood.push({ x: s.x + this.rng.range(-0.6, 0.6), y: s.y + this.rng.range(-0.6, 0.6), at: this.gameTime });
+    if (this.blood.length > 260) this.blood.shift();
+    if (s.busyLabel === 'Sleeping') { s.busyUntil = 0; s.busyLabel = ''; }
+    if (s.health <= 0) { this.die(s, cause, by); return; }
+    if (by >= 0) this.onShotAt(s, this.survivors[by], true);
+  }
+
+  private hasGun(s: Survivor) {
+    return !!bestGun(s.inv, s.ammo);
+  }
+
+  startFight(s: Survivor, target: number, zombie: boolean, reason: string) {
+    if (s.convo) this.endConvo(s);
+    const tx = zombie ? this.horde.zombies.find((z) => z.id === target) : this.survivors[target];
+    if (!tx) return;
+    s.combat = { target, zombie, since: this.now, lastSeen: this.now, lastX: tx.x, lastY: tx.y, nextAttack: this.now + this.rng.range(200, 900), reason };
+    s.goal = { kind: 'fight', x: tx.x, y: tx.y, label: zombie ? 'Fighting off the infected' : `Fighting ${this.callName(s, tx as Survivor)}`, score: 3, target, since: this.gameTime };
+    s.path = [];
+    s.needPath = false;
+    s.busyUntil = 0;
+    s.busyLabel = '';
+  }
+
+  private endFight(s: Survivor) {
+    s.combat = null;
+    if (s.goal?.kind === 'fight') s.goal = null;
+  }
+
+  flee(s: Survivor, fx: number, fy: number, label: string, dist = 200) {
+    if (s.convo) this.endConvo(s);
+    s.combat = null;
+    const a = Math.atan2(s.y - fy, s.x - fx) + this.rng.range(-0.5, 0.5);
+    const p = this.landNear(s.x + Math.cos(a) * dist, s.y + Math.sin(a) * dist);
+    this.setGoal(s, 'flee', p.x, p.y, label, 3, -1, this.now + 45000);
+  }
+
+  private reactToZombies(s: Survivor, chasers: Zombie[]) {
+    if (!chasers.length || s.convo && this.convos.get(s.convo)?.lines.length === 0) return;
+    const T = s.traits;
+    const n = chasers.length;
+    const melee = bestMelee(s.inv);
+    const gun = bestGun(s.inv, s.ammo);
+    const nearest = chasers.reduce((a, b) => (Math.hypot(a.x - s.x, a.y - s.y) < Math.hypot(b.x - s.x, b.y - s.y) ? a : b));
+    const meleeOk = ((melee.dmg >= 22 && n <= 2) || (T.bravery > 0.8 && n === 1 && s.health > 70)) && s.health > 45 && s.fear < 0.85;
+    const gunOk = !!gun && (n >= 2 || !meleeOk) && s.health > 25 && s.fear < 0.9;
+    if (meleeOk || gunOk) {
+      this.startFight(s, nearest.id, true, 'infected');
+      this.think(s, n > 1 ? `${n} of them! Stand and fight!` : meleeOk ? `Just one. I can take it with the ${melee.name}.` : 'Too many to outrun. Shoot!');
+    } else {
+      this.flee(s, nearest.x, nearest.y, 'Running from the infected', 160);
+      this.think(s, n > 1 ? 'Too many of them! Run!' : 'Infected! Run, run, run!');
+    }
+  }
+
+  /** Someone shot at / hit this survivor. */
+  private onShotAt(s: Survivor, by: Survivor, hit: boolean) {
+    if (!s.alive || !by) return;
+    s.aware[by.id] = Math.max(s.aware[by.id] ?? 0, 1.2);
+    const m = this.personMem(s, by);
+    m.trust = -1;
+    m.lastX = by.x; m.lastY = by.y; m.lastT = this.gameTime;
+    if (!m.note) m.note = 'shot at me';
+    if (s.combat && !s.combat.zombie && s.combat.target === by.id) return;
+    if (s.convo) this.endConvo(s);
+    const T = s.traits;
+    const armed = this.hasGun(s);
+    const nerve = T.bravery + s.morale * 0.4 - s.fear * 0.6 + (s.grudges.includes(by.id) ? 0.3 : 0) + (s.health > 60 ? 0.1 : -0.2);
+    if (armed && nerve > 0.25) {
+      this.startFight(s, by.id, false, 'returning fire');
+      this.think(s, hit ? 'I\'m hit! Where is that coming from?!' : 'Someone\'s shooting at me! Return fire!');
+    } else {
+      this.flee(s, by.x, by.y, `Running from ${this.callName(s, by)}'s gunfire`, 240);
+      this.think(s, hit ? 'I\'m hit… get out, get OUT!' : 'Shots! Get down and run!');
+    }
+    // the group backs each other up
+    for (const mate of this.mates(s)) {
+      if (Math.hypot(mate.x - s.x, mate.y - s.y) > 160 || mate.combat) continue;
+      mate.aware[by.id] = Math.max(mate.aware[by.id] ?? 0, 1.1);
+      this.personMem(mate, by).trust = -1;
+      if (this.hasGun(mate) && mate.traits.bravery + mate.morale * 0.3 - mate.fear * 0.5 > 0.2) {
+        this.startFight(mate, by.id, false, `defending ${s.first}`);
+        this.addLog('combat', [mate.id, by.id], `${mate.first} returns fire on ${by.first} to cover ${s.first}.`);
+      } else this.flee(mate, by.x, by.y, `Running from ${this.callName(mate, by)}'s gunfire`, 220);
+    }
+  }
+
+  private gunSound(s: Survivor, loud: number) {
+    this.sounds.push({ x: s.x, y: s.y, r: loud, kind: 'gunshot', src: s.id, at: this.now });
+    this.horde.hear(s.x, s.y, loud * 0.42);
+  }
+
+  /** Movement + attacks while fighting. */
+  private combatAct(s: Survivor, dt: number) {
+    const c = s.combat;
+    if (!c) { s.goal = null; return; }
+    const T = s.traits;
+    if (s.health < 28 && s.fear > 0.45) {
+      this.think(s, 'I can\'t take another hit. Get out!');
+      this.flee(s, c.lastX, c.lastY, 'Retreating, badly hurt', 220);
+      return;
+    }
+    // ---- fighting the infected
+    if (c.zombie) {
+      let z = this.horde.zombies.find((q) => q.id === c.target && q.state !== 'dead');
+      if (!z) {
+        const next = this.chasers(s)[0];
+        if (!next) { this.endFight(s); this.think(s, 'Clear. Breathe…'); return; }
+        z = next;
+        c.target = z.id;
+      }
+      const d = Math.hypot(z.x - s.x, z.y - s.y);
+      c.lastX = z.x; c.lastY = z.y; c.lastSeen = this.now;
+      const gun = bestGun(s.inv, s.ammo);
+      const melee = bestMelee(s.inv);
+      const useGun = !!gun && (d > 4 || melee.dmg < 22 || this.chasers(s).length > 1);
+      s.heading = Math.atan2(z.y - s.y, z.x - s.x);
+      if (useGun && d < 45) {
+        s.pace = 'still';
+        if (this.now >= c.nextAttack) {
+          c.nextAttack = this.now + gun!.rate * 1000 * this.rng.range(0.9, 1.4);
+          this.fire(s, gun!, z.x, z.y, (hitDmg) => {
+            z!.health -= hitDmg;
+            if (z!.health <= 0) this.killZombie(s, z!, gun!.id);
+          }, d, z.speed > 4 ? 0.75 : 1);
+        }
+        return;
+      }
+      if (d > 1.7) {
+        this.steer(s, z.x, z.y, d > 4 ? 'sprint' : 'walk', dt);
+        return;
+      }
+      s.pace = 'still';
+      if (this.now >= c.nextAttack) {
+        c.nextAttack = this.now + melee.rate * 1000 * this.rng.range(0.9, 1.3);
+        if (this.rng.chance(0.8)) {
+          z.health -= melee.dmg * this.rng.range(0.8, 1.25);
+          if (z.health <= 0) this.killZombie(s, z, melee.id);
+        }
+      }
+      return;
+    }
+    // ---- fighting another survivor
+    const t = this.survivors[c.target];
+    if (!t?.alive) {
+      this.endFight(s);
+      s.morale = clamp(s.morale + (T.honesty > 0.6 ? -0.1 : 0.05), 0, 1);
+      this.think(s, T.honesty > 0.6 ? 'It\'s over. God forgive me.' : 'Got them.');
+      return;
+    }
+    const d = Math.hypot(t.x - s.x, t.y - s.y);
+    const vis = (s.aware[t.id] ?? 0) >= 0.6 && d < 600 ? lineOfSight(this.world, s.x, s.y, s.pace === 'crouch' ? 1.0 : 1.6, t.x, t.y, t.pace === 'crouch' ? 0.9 : 1.6) : 0;
+    if (vis > 0.08) { c.lastSeen = this.now; c.lastX = t.x; c.lastY = t.y; }
+    if (this.now - c.lastSeen > 25000) {
+      this.endFight(s);
+      this.think(s, `Lost ${this.callName(s, t)}. Stay sharp.`);
+      return;
+    }
+    const gun = bestGun(s.inv, s.ammo);
+    if (!gun && this.hasGun(t) && vis > 0.1 && d > 6) {
+      this.think(s, 'They\'re armed and I\'m out of ammo!');
+      this.flee(s, t.x, t.y, `Running from ${this.callName(s, t)}`, 240);
+      return;
+    }
+    if (gun && vis > 0.08 && d < gun.range * 1.6) {
+      s.heading = Math.atan2(t.y - s.y, t.x - s.x);
+      s.pace = T.caution > 0.5 || d > 60 ? 'crouch' : 'still';
+      s.speed = 0;
+      if (this.now >= c.nextAttack) {
+        c.nextAttack = this.now + gun.rate * 1000 * this.rng.range(1, 1.6) + (this.now - c.since < 1500 ? 400 : 0);
+        const moving = t.pace === 'sprint' ? 0.55 : t.pace === 'jog' ? 0.72 : 1;
+        this.fire(s, gun, t.x, t.y, (dmg) => {
+          this.hurt(t, dmg, 'gunshot wounds', s.id, { bleed: this.rng.chance(0.65) ? this.rng.range(0.4, 1.2) : 0 });
+        }, d, moving * (0.4 + vis * 0.6) * (s.fear > 0.6 ? 0.8 : 1), t);
+      }
+      return;
+    }
+    if (!gun && d < 2) {
+      s.pace = 'still';
+      if (this.now >= c.nextAttack) {
+        const m = bestMelee(s.inv);
+        c.nextAttack = this.now + m.rate * 1000 * this.rng.range(0.9, 1.3);
+        if (this.rng.chance(0.65)) this.hurt(t, m.dmg * this.rng.range(0.7, 1.2), 'a beating', s.id, { bleed: m.id !== 'fists' && this.rng.chance(0.3) ? 0.4 : 0 });
+        else this.onShotAt(t, s, false);
+      }
+      return;
+    }
+    // close in on the last place we saw them
+    const tx = vis > 0.08 ? t.x : c.lastX, ty = vis > 0.08 ? t.y : c.lastY;
+    this.steer(s, tx, ty, Math.hypot(tx - s.x, ty - s.y) > 40 ? 'jog' : 'crouch', dt);
+  }
+
+  /** Straight-line movement used in fights (with a path fallback when blocked). */
+  private steer(s: Survivor, x: number, y: number, pace: Survivor['pace'], dt: number) {
+    s.pace = pace === 'sprint' && s.energy < 10 ? 'jog' : pace;
+    if (!this.clearLine(s.x, s.y, x, y)) {
+      const g = s.goal!;
+      if (Math.hypot(g.x - x, g.y - y) > 10 || (!s.path.length && !s.needPath)) { g.x = x; g.y = y; s.needPath = true; }
+      if (s.needPath) { this.computePath(s); }
+      if (s.pathI < s.path.length) {
+        const p = s.path[s.pathI];
+        if (Math.hypot(p.x - s.x, p.y - s.y) < 1.5) s.pathI++;
+        x = p.x; y = p.y;
+      }
+    }
+    const ang = Math.atan2(y - s.y, x - s.x);
+    s.heading = ang;
+    const sp = PACE_SPEED[s.pace] * (s.health < 30 ? 0.7 : 1);
+    const mv = Math.min(Math.hypot(x - s.x, y - s.y), sp * dt);
+    s.x += Math.cos(ang) * mv;
+    s.y += Math.sin(ang) * mv;
+    s.speed = sp;
+  }
+
+  private fire(s: Survivor, gun: GunDef, tx: number, ty: number, onHit: (dmg: number) => void, d: number, mod: number, victim?: Survivor) {
+    for (let k = 0; k < gun.burst; k++) {
+      if ((s.ammo[gun.cal] ?? 0) <= 0) break;
+      s.ammo[gun.cal]--;
+      const falloff = clamp(1.25 - d / gun.range, 0.12, 1);
+      const p = gun.acc * falloff * mod * (s.pace === 'crouch' ? 1.1 : 1) * (this.dark > 0.7 ? 0.65 : 1) * (k ? 0.7 : 1);
+      const hit = this.rng.next() < p;
+      const spread = hit ? 0.4 : 1.5 + d * 0.04;
+      this.shots.push({ x1: s.x, y1: s.y, x2: tx + this.rng.range(-spread, spread), y2: ty + this.rng.range(-spread, spread), at: this.now, hit });
+      if (hit) {
+        const head = this.rng.chance(0.1);
+        onHit(gun.dmg * this.rng.range(0.75, 1.25) * (head ? 2.5 : 1) * (gun.id === 'shotgun' ? clamp(1.4 - d / 40, 0.3, 1.2) : 1));
+      } else if (victim && d < 120) this.onShotAt(victim, s, false);
+    }
+    if (this.shots.length > 60) this.shots.splice(0, this.shots.length - 60);
+    this.gunSound(s, gun.loud);
+  }
+
+  private killZombie(s: Survivor, z: Zombie, weapon: string) {
+    z.state = 'dead';
+    z.deadAt = this.now;
+    z.health = 0;
+    s.kills.z++;
+    s.morale = clamp(s.morale + 0.03, 0, 1);
+    this.blood.push({ x: z.x, y: z.y, at: this.gameTime });
+    if (s.kills.z % 5 === 0 || weapon === 'fists') this.addLog('combat', [s.id], `${s.first} put down an infected with ${weapon === 'fists' ? 'their bare hands' : `a ${itemName(weapon).toLowerCase()}`} near ${this.placeName(z.x, z.y)} (${s.kills.z} so far).`);
+  }
+
+  /** Decide to open fire on someone, from reactToPerson. Returns a score for the "shoot" option. */
+  private shootScore(s: Survivor, o: Survivor, m: PersonMemory, threat: number, gearEnvy: number, theyFaceMe: boolean, follower: boolean) {
+    const gun = bestGun(s.inv, s.ammo);
+    if (!gun) return -9;
+    const d = Math.hypot(o.x - s.x, o.y - s.y);
+    if (d > gun.range * 1.3) return -9;
+    const T = s.traits;
+    const crooked = T.greed * (1 - T.honesty);
+    const revenge = s.ambition?.kind === 'revenge' && s.ambition.target === o.id;
+    return -0.25
+      + (revenge ? 1.5 : 0)
+      + (s.grudges.includes(o.id) ? 0.55 : 0)
+      + (crooked > 0.3 && (threat > 0.35 || d > 60) ? crooked * 1.2 + gearEnvy * 0.3 : 0)
+      + (s.fear > 0.6 && threat > 0.4 && theyFaceMe && d < 90 ? s.fear * T.caution * 0.9 : 0)
+      + (m.trust < -0.6 ? 0.4 : 0)
+      + (s.ambition?.kind === 'bandit' && threat > 0.45 ? 0.55 : 0)
+      + ((s.goal?.kind === 'ambush' || s.goal?.kind === 'overwatch') && s.goal.arrived && crooked > 0.3 ? 0.3 : 0)
+      - T.honesty * 0.45 - (follower ? 0.3 : 0) - (o.group && o.group === s.group ? 9 : 0)
+      + this.rng.range(0, 0.25);
+  }
+
+  private hearGunshot(s: Survivor, shooter: Survivor, d: number, r: number) {
+    if (s.combat && !s.combat.zombie && s.combat.target === shooter.id) return;
+    const recent = s.mem.beliefs.some((b) => b.kind === 'heard' && b.what === 'gunshots' && this.gameTime - b.t < 240 && Math.hypot(b.x - shooter.x, b.y - shooter.y) < 150);
+    s.fear = clamp(s.fear + 0.1 * (1 - d / r) * (1 - s.traits.bravery * 0.5), 0, 1);
+    if (recent) return;
+    const err = d * 0.15;
+    const bx = shooter.x + this.rng.range(-err, err), by = shooter.y + this.rng.range(-err, err);
+    s.mem.beliefs.push({ kind: 'heard', x: bx, y: by, t: this.gameTime, what: 'gunshots' });
+    if (s.group && s.group === shooter.group) return;
+    if (s.combat || s.convo || s.goal?.kind === 'flee') return;
+    const T = s.traits;
+    if (d < 70) {
+      s.aware[shooter.id] = Math.max(s.aware[shooter.id] ?? 0, 1);
+      this.think(s, 'Gunfire, right here! Get down!');
+      if (this.hasGun(s) && T.bravery > 0.6 && s.fear < 0.5) return; // hold position, ready
+      this.flee(s, shooter.x, shooter.y, 'Getting away from the gunfire', 180);
+      return;
+    }
+    this.think(s, `Gunshots… ${compassWord(s.x, s.y, bx, by)}.`);
+    const vulture = (s.ambition?.kind === 'bandit' ? 0.5 : 0) + T.greed * 0.4 + T.bravery * 0.3 + (this.hasGun(s) ? 0.2 : -0.3) + this.rng.range(0, 0.3);
+    if (vulture > 0.85 && d < 700) {
+      this.setGoal(s, 'investigate', bx, by, 'Heading towards the gunfire', 1.1, -1, this.now + 120000);
+      this.think(s, 'Shooting means bodies. Bodies mean loot.');
+    } else if (T.caution > 0.5) {
+      s.mem.avoid.push({ x: bx, y: by, r: 280, until: this.gameTime + 3600 * 2, why: 'gunfire' });
+    }
+  }
+
+  private convertAmmo(s: Survivor) {
+    for (let k = s.inv.length - 1; k >= 0; k--) {
+      const id = s.inv[k].id;
+      if (BOX_ROUNDS[id]) {
+        s.ammo[id] = (s.ammo[id] ?? 0) + BOX_ROUNDS[id];
+        s.inv.splice(k, 1);
+      }
+    }
   }
 
   // ================================================================ Phase 2: the brain
@@ -1858,6 +2310,16 @@ export class Sim {
         fx: () => {
           ma.trust = -0.8; mb.trust = -1;
           if (!b.grudges.includes(a.id) && b.traits.bravery > 0.5) b.grudges.push(a.id);
+          const pShoot = 0.22 + a.traits.greed * (1 - a.traits.honesty) * 0.6 + (b.fear > 0.6 ? 0.15 : 0) + (revenge ? 0.45 : 0);
+          if (rng.next() < pShoot) {
+            const [sh, tg] = rng.chance(0.55) ? [a, b] : [b, a];
+            if (bestGun(sh.inv, sh.ammo)) {
+              this.endConvo(a);
+              this.addLog('combat', [a.id, b.id], `The standoff near ${where} turns into a firefight: ${sh.first} shoots first.`);
+              this.startFight(sh, tg.id, false, 'standoff');
+              return;
+            }
+          }
           this.addLog('event', [a.id, b.id], `Tense standoff near ${where}: ${a.first} tried to hold up ${b.first}${helpers ? ' and their group' : ''}, then backed off.`);
           this.endConvo(a);
           const ang = Math.atan2(a.y - b.y, a.x - b.x);
@@ -1882,6 +2344,12 @@ export class Sim {
             b.pace = 'sprint';
             this.speak(a, line(rng, 'chase'), true);
             this.addLog('event', [a.id, b.id], `${a.first} tried to hold up ${b.first} near ${where}, but ${b.first} ran for it.`);
+            const crookedA = a.traits.greed * (1 - a.traits.honesty);
+            if (bestGun(a.inv, a.ammo) && (revenge || rng.next() < crookedA * 1.4)) {
+              this.endConvo(a);
+              this.startFight(a, b.id, false, 'shooting a runner');
+              this.addLog('combat', [a.id, b.id], `${a.first} opens fire on the fleeing ${b.first}.`);
+            }
           },
         });
       } else {
@@ -1893,6 +2361,8 @@ export class Sim {
             const pile = [...b.inv].sort((x, y) => (ITEM_BY_ID[y.id]?.rarity ?? 0) - (ITEM_BY_ID[x.id]?.rarity ?? 0));
             const taken = this.takeItems(a, pile).slice(0, 5);
             b.inv = b.inv.filter((it) => !a.inv.includes(it));
+            for (const [cal, n] of Object.entries(b.ammo)) { if (n > 0) { a.ammo[cal] = (a.ammo[cal] ?? 0) + n; taken.push(cal); } }
+            b.ammo = {};
             hurt();
             a.morale = clamp(a.morale + 0.1, 0, 1);
             ma.note = 'robbed them';
@@ -1968,6 +2438,8 @@ export class Sim {
     this.groups = new Map((data.groups ?? []).map((g) => [g.id, g]));
     this.nextGroup = data.nextGroup ?? 1;
     for (const s of this.survivors) {
+      s.bleeding ??= 0; s.infection ??= 0; s.ammo ??= {}; s.kills ??= { z: 0, s: 0 }; s.combat = null; s.lastHurtBy ??= -1; s.lastHurtAt = 0;
+      if (s.goal?.kind === 'fight') s.goal = null;
       s.fear ??= 0.25; s.morale ??= 0.5; s.ambition ??= null; s.group ??= 0; s.grudges ??= []; s.betrayedBy ??= -1; s.nextAmbitionCheck = 0;
       if (s.group && !this.groups.has(s.group)) s.group = 0;
     }

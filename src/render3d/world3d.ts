@@ -8,6 +8,7 @@ import type { Sim } from '../sim/sim';
 import type { Survivor } from '../sim/survivor';
 import { hourOf, moonLight } from '../sim/time';
 import { buildBuildings } from './buildings';
+import { CombatFX } from './combatfx';
 import { CamRig } from './camera';
 import { Terrain } from './terrain';
 import { roadSurface } from './textures';
@@ -33,6 +34,8 @@ export class World3D {
   private hemi = new THREE.HemisphereLight(0xbfd2e0, 0x5a5a3c, 0.8);
   private spots: THREE.SpotLight[] = [];
   private actors = new Map<number, Actor>();
+  fx: CombatFX;
+  private clock = 0;
   private bodies = new Map<number, THREE.Mesh>();
   private sea: THREE.Mesh;
   private flash = 0;
@@ -79,6 +82,8 @@ export class World3D {
 
     this.trees = new Trees(sim.world, (x, z) => this.terrain.heightAt(x, z));
     this.scene.add(this.trees.group);
+    this.fx = new CombatFX(sim, (x, z) => this.terrain.heightAt(x, z));
+    this.scene.add(this.fx.group);
 
     // lights
     this.sun.castShadow = true;
@@ -337,6 +342,8 @@ export class World3D {
 
     // survivors
     const near = this.rig.dist < 900;
+    this.clock += dt;
+    this.fx.update(near, this.clock);
     const lit: Survivor[] = [];
     for (const s of sim.survivors) {
       const a = this.actorFor(s);
@@ -347,7 +354,7 @@ export class World3D {
       a.root.rotation.y = -s.heading;
       const crouch = s.pace === 'crouch' || s.goal?.kind === 'hide';
       const sleeping = s.busyLabel === 'Sleeping' && sim.now < s.busyUntil;
-      a.root.scale.set(1, crouch ? 0.62 : 1, 1);
+      a.root.scale.set(1.3, crouch ? 0.8 : 1.3, 1.3);
       a.root.rotation.z = sleeping ? Math.PI / 2 : 0;
       if (sleeping) a.root.position.y += 0.3;
       a.pack.visible = s.inv.some((i) => ['schoolbag', 'tortilla', 'huntingpack', 'milpack', 'burlap'].includes(i.id));
