@@ -5,7 +5,7 @@ import { MAP_METERS } from '../config';
 import { clamp } from '../rng';
 
 export const MIN_DIST = 22;
-export const MAX_DIST = 6200;
+export const MAX_DIST = 27000;
 export const MIN_PITCH = THREE.MathUtils.degToRad(28);
 export const MAX_PITCH = THREE.MathUtils.degToRad(89.5);
 

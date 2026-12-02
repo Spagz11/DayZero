@@ -57,8 +57,8 @@ export class Horde {
     const r = new Rng(seed + 9090);
     // spawn homes: inside settlements, weighted by size, plus a few drifting in the countryside
     w.settlements.forEach((s) => {
-      const n = { town: 30, village: 10, industrial: 18, military: 30, farm: 6, hunting: 1 }[s.kind];
-      const style = s.kind === 'military' ? 1 : s.kind === 'industrial' ? 2 : s.kind === 'farm' ? 3 : 0;
+      const n = ({ city: 110, town: 34, village: 11, industrial: 26, military: 34, airfield: 40, farm: 7, hunting: 1, castle: 4, radio: 8, wreck: 10 } as Record<string, number>)[s.kind] ?? 4;
+      const style = s.kind === 'military' || s.kind === 'airfield' || s.kind === 'radio' ? 1 : s.kind === 'industrial' || s.kind === 'wreck' ? 2 : s.kind === 'farm' ? 3 : 0;
       for (let k = 0, t = 0; k < n && t < n * 10; t++) {
         const a = r.range(0, Math.PI * 2), d = r.range(0, s.r * 0.9);
         const x = s.x + Math.cos(a) * d, y = s.y + Math.sin(a) * d;
@@ -67,7 +67,7 @@ export class Horde {
         k++;
       }
     });
-    for (let k = 0, t = 0; k < 12 && t < 500; t++) {
+    for (let k = 0, t = 0; k < 60 && t < 2000; t++) {
       const x = r.range(100, MAP_METERS - 100), y = r.range(100, MAP_METERS - 100);
       if (this.walkable(x, y)) { this.homes.push({ x, y, style: r.int(0, 3) }); k++; }
     }

@@ -8,6 +8,7 @@ import { Sim } from './sim/sim';
 import { dayOf, clockString } from './sim/time';
 import { Admin } from './ui/admin';
 import { UI, esc } from './ui/ui';
+import { loadWorld, saveWorld } from './world/cache';
 import { generateWorld } from './world/gen';
 
 const loadMsg = (m: string) => { document.getElementById('load-msg')!.textContent = m; };
@@ -23,7 +24,14 @@ async function boot() {
   const seed: number = save?.seed ?? ((Math.random() * 1e9) | 0);
   loadMsg('Generating Kostrova Oblast…');
   await nextFrame();
-  const world = generateWorld(seed, loadMsg);
+  let world = await loadWorld(seed);
+  if (world) loadMsg('Loading Kostrova Oblast…');
+  else {
+    world = generateWorld(seed, loadMsg);
+    loadMsg('Saving the map for next time…');
+    await nextFrame();
+    await saveWorld(world);
+  }
   await nextFrame();
   const admin = loadAdmin();
   if (admin.zoneGrid && admin.zoneGrid.length === world.zones.length) world.zones.set(admin.zoneGrid);
@@ -33,7 +41,8 @@ async function boot() {
   if (save && save.v === 1) {
     sim.load(save);
     // Catch up on time passed while the game was closed (up to 30 real minutes for now).
-    const away = Math.min((Date.now() - (save.savedAt ?? Date.now())) / 1000, 30 * 60);
+    const awayFull = (Date.now() - (save.savedAt ?? Date.now())) / 1000;
+    const away = Math.min(awayFull, 20 * 60);
     if (away > 20) {
       loadMsg(`Catching up on ${Math.round(away / 60)} minutes you were away…`);
       await nextFrame();
@@ -42,7 +51,7 @@ async function boot() {
       let left = away;
       while (left > 0) {
         const chunk = Math.min(left, 30);
-        for (let k = 0; k < chunk / 0.25; k++) sim.update(0.25);
+        for (let k = 0; k < chunk / 0.5; k++) sim.update(0.5, true);
         left -= chunk;
         loadMsg(`Catching up… ${Math.round(((away - left) / away) * 100)}%`);
         await nextFrame();
@@ -75,12 +84,9 @@ async function boot() {
   onResize();
   window.addEventListener('resize', onResize);
 
-  // Start looking at the coast where the survivors wash up
-  const alive = sim.survivors.filter((s) => s.alive);
-  if (alive.length) {
-    rig.target.x = alive.reduce((a, s) => a + s.x, 0) / alive.length;
-    rig.target.z = alive.reduce((a, s) => a + s.y, 0) / alive.length;
-  }
+  // Start looking at a survivor on the coast
+  const first = sim.survivors.find((s) => s.alive);
+  if (first) { rig.target.x = first.x; rig.target.z = first.y; }
   rig.dist = 1500;
 
   ui.onSelect = (id) => {

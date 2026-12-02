@@ -35,6 +35,9 @@ export class World3D {
   private spots: THREE.SpotLight[] = [];
   private actors = new Map<number, Actor>();
   fx: CombatFX;
+  private buildingGroup: THREE.Group;
+  private roadGroup = new THREE.Group();
+  mobile = false;
   private clock = 0;
   private bodies = new Map<number, THREE.Mesh>();
   private sea: THREE.Mesh;
@@ -52,21 +55,22 @@ export class World3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
 
-    this.camera = new THREE.PerspectiveCamera(40, 1, 3, 14000);
+    this.camera = new THREE.PerspectiveCamera(40, 1, 3, 90000);
     this.rig = new CamRig(this.camera);
 
     onProgress('Painting the land…');
     const maxTex = this.renderer.capabilities.maxTextureSize;
     const texSize = Math.min(maxTex, mobile ? 2048 : 4096);
+    this.mobile = mobile;
     this.terrain = new Terrain(sim.world, texSize, tierAt);
     this.scene.add(this.terrain.group);
     this.rig.heightAt = (x, z) => this.terrain.heightAt(x, z);
 
     onProgress('Building towns…');
-    this.scene.add(buildBuildings(sim.world, (x, z) => this.terrain.heightAt(x, z)));
-    this.scene.add(this.buildRoads());
-    this.scene.add(this.buildRails());
-    this.scene.add(this.buildPois());
+    this.buildingGroup = buildBuildings(sim.world, (x, z) => this.terrain.heightAt(x, z));
+    this.scene.add(this.buildingGroup);
+    this.roadGroup.add(this.buildRoads(), this.buildRails(), this.buildPois(), this.buildWires());
+    this.scene.add(this.roadGroup);
 
     // sea: a glossy surface over the whole bay and beyond the map edge
     const seaGeo = new THREE.PlaneGeometry(MAP_METERS * 4, MAP_METERS * 4);
@@ -208,6 +212,34 @@ export class World3D {
     return g;
   }
 
+  /** Sagging wires between the dead power-line poles. */
+  private buildWires() {
+    const pos: number[] = [];
+    const poles = this.sim.world.props.filter((p) => p.kind === 'pole');
+    for (let k = 0; k < poles.length - 1; k++) {
+      const a = poles[k], b = poles[k + 1];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d > 60 || d < 20) continue;
+      const ya = this.terrain.heightAt(a.x, a.y) + 8, yb = this.terrain.heightAt(b.x, b.y) + 8;
+      for (const off of [-0.8, 0.8]) {
+        const nx = -Math.sin(a.rot) * off, nz = Math.cos(a.rot) * off;
+        let px = a.x + nx, py = ya, pz = a.y + nz;
+        for (let t = 1; t <= 6; t++) {
+          const f = t / 6;
+          const x = a.x + (b.x - a.x) * f + nx, z = a.y + (b.y - a.y) * f + nz;
+          const y = ya + (yb - ya) * f - Math.sin(Math.PI * f) * 1.2;
+          pos.push(px, py, pz, x, y, z);
+          px = x; py = y; pz = z;
+        }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x23231f, transparent: true, opacity: 0.7 }));
+    lines.frustumCulled = false;
+    return lines;
+  }
+
   private buildPois() {
     const g = new THREE.Group();
     const pumpMat = new THREE.MeshLambertMaterial({ color: 0x3f5a4e });
@@ -315,8 +347,10 @@ export class World3D {
     fog.color.copy(fogCol);
     const d = this.rig.dist;
     const thick = wx.fog * 0.85 + wx.rain * 0.25;
-    fog.near = d * (0.9 - thick * 0.75) + 20;
-    fog.far = d * (4.5 - thick * 3.4) + 200;
+    // haze grows with distance from the camera, but a top-down view of the whole map stays readable
+    const look = Math.sin(this.rig.pitch);
+    fog.near = d * (1.3 + look * 0.8 - thick * 1.1) + 40;
+    fog.far = d * (6 + look * 4 - thick * 7.5) + 600;
     this.renderer.setClearColor(fogCol);
     (this.sea.material as THREE.MeshStandardMaterial).color.setRGB(0.17, 0.29, 0.35).multiplyScalar(0.3 + dayAmt * 0.7);
   }
@@ -334,6 +368,9 @@ export class World3D {
 
     // terrain detail fades out when far away
     this.terrain.uniforms.detailFade.value = 1 - smoothstep(400, 2000, this.rig.dist);
+    this.terrain.update(this.rig.target.x, this.rig.target.z, this.rig.dist);
+    this.buildingGroup.visible = this.rig.dist < 4500;
+    this.roadGroup.visible = this.rig.dist < 5500;
 
     // trees around the view centre
     const t = this.rig.target;

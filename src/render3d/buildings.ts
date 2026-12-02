@@ -6,11 +6,11 @@ import * as THREE from 'three';
 import { mulberry32 } from '../rng';
 import { Building, Prop, WorldData } from '../world/types';
 import {
-  corrugatedRoof, flatRoof, houseWall, metalWall, panelWall, tileRoof, woodWall,
+  corrugatedRoof, flatRoof, houseWall, metalWall, panelWall, stoneWall, tileRoof, woodWall,
 } from './textures';
 
 type V3 = [number, number, number];
-type MatKey = 'house' | 'wood' | 'panel' | 'metal' | 'roofCorr' | 'roofTile' | 'roofFlat' | 'misc';
+type MatKey = 'house' | 'wood' | 'panel' | 'metal' | 'roofCorr' | 'roofTile' | 'roofFlat' | 'misc' | 'stone';
 
 class Buf {
   pos: number[] = [];
@@ -57,45 +57,71 @@ const CORR = ['#8c5338', '#9a9e9c', '#5f705c', '#6c7682', '#8f3f2e', '#7d7a72', 
 const TILE_C = ['#a14d38', '#6d6058', '#5b5d62', '#8a4434', '#7a6a5c'].map(C);
 
 /** Wall texture repeat sizes (metres). */
-const TEX: Record<string, [number, number]> = { house: [6, 3], wood: [6, 3], panel: [3.2, 2.8], metal: [2, 2], roofCorr: [2, 2], roofTile: [2, 2], roofFlat: [8, 8], misc: [4, 4] };
+const TEX: Record<string, [number, number]> = { house: [6, 3], wood: [6, 3], panel: [3.2, 2.8], metal: [2, 2], roofCorr: [2, 2], roofTile: [2, 2], roofFlat: [8, 8], misc: [4, 4], stone: [3, 3] };
+const REGION = 2560;
 
 export function buildBuildings(w: WorldData, heightAt: (x: number, z: number) => number): THREE.Group {
-  const bufs: Record<MatKey, Buf> = {
-    house: new Buf(), wood: new Buf(), panel: new Buf(), metal: new Buf(),
-    roofCorr: new Buf(), roofTile: new Buf(), roofFlat: new Buf(), misc: new Buf(),
+  // geometry is grouped into 2.5 km regions so off-screen parts of the map are skipped
+  const regions = new Map<number, Record<MatKey, Buf>>();
+  const bufsAt = (x: number, y: number) => {
+    const key = Math.floor(y / REGION) * 64 + Math.floor(x / REGION);
+    let r = regions.get(key);
+    if (!r) {
+      r = { house: new Buf(), wood: new Buf(), panel: new Buf(), metal: new Buf(), roofCorr: new Buf(), roofTile: new Buf(), roofFlat: new Buf(), misc: new Buf(), stone: new Buf() };
+      regions.set(key, r);
+    }
+    return r;
   };
   const rnd = mulberry32(w.seed + 4242);
-
-  for (const b of w.buildings) addBuilding(b, bufs, heightAt, rnd);
-  for (const p of w.props) addProp(p, bufs, heightAt, rnd);
-  // fences
-  const fenceC = C('#3c3e38');
-  for (const f of w.fences) {
-    const len = Math.hypot(f.x2 - f.x1, f.y2 - f.y1);
-    const n = Math.max(1, Math.ceil(len / 6));
-    for (let k = 0; k < n; k++) {
-      const x1 = f.x1 + (f.x2 - f.x1) * (k / n), z1 = f.y1 + (f.y2 - f.y1) * (k / n);
-      const x2 = f.x1 + (f.x2 - f.x1) * ((k + 1) / n), z2 = f.y1 + (f.y2 - f.y1) * ((k + 1) / n);
-      const y1 = heightAt(x1, z1), y2 = heightAt(x2, z2);
-      bufs.misc.quad([x1, y1 - 0.3, z1], [x2, y2 - 0.3, z2], [x2, y2 + 2.3, z2], [x1, y1 + 2.3, z1], [0, 0], [1, 0], [1, 1], [0, 1], fenceC);
-      bufs.misc.quad([x1, y1 + 2.3, z1], [x2, y2 + 2.3, z2], [x2, y2 - 0.3, z2], [x1, y1 - 0.3, z1], [0, 0], [1, 0], [1, 1], [0, 1], fenceC);
-    }
-  }
+  for (const b of w.buildings) addBuilding(b, bufsAt(b.x, b.y), heightAt, rnd);
+  for (const p of w.props) addProp(p, bufsAt(p.x, p.y), heightAt, rnd);
+  for (const f of w.fences) addFence(f, bufsAt((f.x1 + f.x2) / 2, (f.y1 + f.y2) / 2), heightAt);
 
   const maps: Record<MatKey, THREE.Texture | null> = {
     house: houseWall(), wood: woodWall(), panel: panelWall(), metal: metalWall(),
-    roofCorr: corrugatedRoof(), roofTile: tileRoof(), roofFlat: flatRoof(), misc: null,
+    roofCorr: corrugatedRoof(), roofTile: tileRoof(), roofFlat: flatRoof(), misc: null, stone: stoneWall(),
   };
+  const mats = {} as Record<MatKey, THREE.Material>;
+  for (const k of Object.keys(maps) as MatKey[]) mats[k] = new THREE.MeshLambertMaterial({ map: maps[k], vertexColors: true, side: k === 'misc' ? THREE.DoubleSide : THREE.FrontSide });
   const group = new THREE.Group();
-  for (const k of Object.keys(bufs) as MatKey[]) {
-    if (!bufs[k].pos.length) continue;
-    const mat = new THREE.MeshLambertMaterial({ map: maps[k], vertexColors: true, side: k === 'misc' ? THREE.DoubleSide : THREE.FrontSide });
-    const mesh = new THREE.Mesh(bufs[k].geometry(), mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+  for (const bufs of regions.values()) {
+    for (const k of Object.keys(bufs) as MatKey[]) {
+      if (!bufs[k].pos.length) continue;
+      const mesh = new THREE.Mesh(bufs[k].geometry(), mats[k]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
   }
   return group;
+}
+
+function addFence(f: { x1: number; y1: number; x2: number; y2: number; kind?: string }, bufs: Record<MatKey, Buf>, heightAt: (x: number, z: number) => number) {
+  const kind = f.kind ?? 'chain';
+  const len = Math.hypot(f.x2 - f.x1, f.y2 - f.y1);
+  const step = kind === 'picket' ? 3 : 6;
+  const n = Math.max(1, Math.ceil(len / step));
+  const ux = (f.x2 - f.x1) / (len || 1), uz = (f.y2 - f.y1) / (len || 1);
+  for (let k = 0; k < n; k++) {
+    const x1 = f.x1 + (f.x2 - f.x1) * (k / n), z1 = f.y1 + (f.y2 - f.y1) * (k / n);
+    const x2 = f.x1 + (f.x2 - f.x1) * ((k + 1) / n), z2 = f.y1 + (f.y2 - f.y1) * ((k + 1) / n);
+    const y1 = heightAt(x1, z1), y2 = heightAt(x2, z2);
+    if (kind === 'stone') {
+      // thick crumbling curtain wall, height varies along its length
+      const h1 = 3 + ((k * 37) % 5) * 0.4, t = 1.2;
+      const nx = -uz * t / 2, nz = ux * t / 2;
+      const col = C('#8a857a').multiplyScalar(0.9 + ((k * 13) % 7) * 0.03);
+      const ext = len / n;
+      bufs.stone.quad([x1 + nx, y1 - 0.5, z1 + nz], [x2 + nx, y2 - 0.5, z2 + nz], [x2 + nx, y2 + h1, z2 + nz], [x1 + nx, y1 + h1, z1 + nz], [0, 0], [ext / 3, 0], [ext / 3, h1 / 3], [0, h1 / 3], col, [nx, 0, nz]);
+      bufs.stone.quad([x1 - nx, y1 - 0.5, z1 - nz], [x2 - nx, y2 - 0.5, z2 - nz], [x2 - nx, y2 + h1, z2 - nz], [x1 - nx, y1 + h1, z1 - nz], [0, 0], [ext / 3, 0], [ext / 3, h1 / 3], [0, h1 / 3], col, [-nx, 0, -nz]);
+      bufs.stone.quad([x1 + nx, y1 + h1, z1 + nz], [x2 + nx, y2 + h1, z2 + nz], [x2 - nx, y2 + h1, z2 - nz], [x1 - nx, y1 + h1, z1 - nz], [0, 0], [1, 0], [1, 0.4], [0, 0.4], col.clone().multiplyScalar(0.9), [0, 1, 0]);
+      continue;
+    }
+    const top = kind === 'picket' ? 1.1 : 2.3;
+    const col = kind === 'picket' ? C(['#7a6a52', '#8a7a5e', '#6a6a60'][k % 3]) : C('#3c3e38');
+    bufs.misc.quad([x1, y1 - 0.3, z1], [x2, y2 - 0.3, z2], [x2, y2 + top, z2], [x1, y1 + top, z1], [0, 0], [1, 0], [1, 1], [0, 1], col);
+    if (kind === 'picket') box(bufs.misc, (u, v, y) => [x1 + u, y, z1 + v], 0, 0, 0.07, 0.07, y1 - 0.3, y1 + 1.25, C('#5a4a38'));
+  }
 }
 
 function addBuilding(b: Building, bufs: Record<MatKey, Buf>, heightAt: (x: number, z: number) => number, rnd: () => number) {
@@ -115,7 +141,9 @@ function addBuilding(b: Building, bufs: Record<MatKey, Buf>, heightAt: (x: numbe
   const st = b.style;
 
   const wallKind: MatKey =
-    t === 'apartment' || t === 'hq' || t === 'barracks' || t === 'clinic' ? 'panel'
+    t === 'apartment' || t === 'hq' || t === 'barracks' || t === 'clinic' || t === 'hospital' || t === 'school' || t === 'bunker' || t === 'controlTower' ? 'panel'
+      : t === 'castleKeep' || t === 'castleTower' ? 'stone'
+      : t === 'hangar' ? 'metal'
       : t === 'woodHouse' || t === 'barn' || t === 'shed' || t === 'huntingShack' || t === 'huntingStand' ? 'wood'
         : t === 'warehouse' || t === 'tractorShed' || t === 'garage' || t === 'garageRow' || t === 'factory' || t === 'watchtower' ? 'metal'
           : 'house';
@@ -123,6 +151,75 @@ function addBuilding(b: Building, bufs: Record<MatKey, Buf>, heightAt: (x: numbe
     : wallKind === 'metal' ? METAL[st % METAL.length] : t === 'cowshed' ? C('#d8d2c4') : t === 'police' ? C('#c8ccd2') : PLASTER[st % PLASTER.length];
 
   // ---- special shapes
+  if (t === 'castleKeep' || t === 'castleTower') {
+    // roofless ruin: walls with a broken, uneven top and an open interior
+    const segs = t === 'castleKeep' ? 6 : 3;
+    const col = C('#8a857a');
+    const thick = 1.4;
+    for (const [u0, v0, u1, v1] of [[-hw, -hd, hw, -hd], [hw, -hd, hw, hd], [hw, hd, -hw, hd], [-hw, hd, -hw, -hd]]) {
+      for (let k = 0; k < segs; k++) {
+        const a0 = k / segs, a1 = (k + 1) / segs;
+        const top = floor + b.h * (0.45 + (((k * 7 + st * 3 + Math.round(u0)) % 5) / 5) * 0.55);
+        const pu0 = u0 + (u1 - u0) * a0, pv0 = v0 + (v1 - v0) * a0, pu1 = u0 + (u1 - u0) * a1, pv1 = v0 + (v1 - v0) * a1;
+        const nu = (v1 - v0) === 0 ? 0 : Math.sign(u0 === u1 ? u0 : 0), nv = (u1 - u0) === 0 ? 0 : Math.sign(v0 === v1 ? v0 : 0);
+        const L = Math.hypot(pu1 - pu0, pv1 - pv0);
+        bufs.stone.quad(P(pu0, pv0, base), P(pu1, pv1, base), P(pu1, pv1, top), P(pu0, pv0, top), [0, 0], [L / 3, 0], [L / 3, (top - base) / 3], [0, (top - base) / 3], col, (() => { const q = P(nu, nv, 0), o = P(0, 0, 0); return [q[0] - o[0], 0, q[2] - o[2]] as V3; })());
+        const iu0 = pu0 - nu * thick, iv0 = pv0 - nv * thick, iu1 = pu1 - nu * thick, iv1 = pv1 - nv * thick;
+        bufs.stone.quad(P(iu0, iv0, base), P(iu1, iv1, base), P(iu1, iv1, top), P(iu0, iv0, top), [0, 0], [L / 3, 0], [L / 3, (top - base) / 3], [0, (top - base) / 3], col.clone().multiplyScalar(0.8), (() => { const q = P(-nu, -nv, 0), o = P(0, 0, 0); return [q[0] - o[0], 0, q[2] - o[2]] as V3; })());
+        bufs.stone.quad(P(pu0, pv0, top), P(pu1, pv1, top), P(iu1, iv1, top), P(iu0, iv0, top), [0, 0], [1, 0], [1, 0.4], [0, 0.4], col.clone().multiplyScalar(0.92), [0, 1, 0]);
+      }
+    }
+    return;
+  }
+  if (t === 'radioMast') {
+    // tapered lattice mast in red and white bands, with dish antennas
+    const H = b.h;
+    const bands = 7;
+    for (let k = 0; k < bands; k++) {
+      const y0 = floor + (H * k) / bands, y1 = floor + (H * (k + 1)) / bands;
+      const r = 1.1 * (1 - k / bands * 0.65);
+      box(bufs.misc, P, 0, 0, r, r, y0, y1, k % 2 ? C('#d8d6d0') : C('#b03a2e'));
+    }
+    for (const [u, v] of [[1, 0], [-0.7, 0.8], [0, -1]]) box(bufs.metal, P, u * 1.6, v * 1.6, 0.6, 0.6, floor + H * 0.62, floor + H * 0.62 + 1.4, C('#c8c8c2'), [2, 2]);
+    return;
+  }
+  if (t === 'ship') {
+    // rusting cargo ship hull run aground, listing slightly, with a bridge tower at the stern
+    const hullC = C('#8a4434'), deckC = C('#6a5a4e'), topC = C('#d6d0c4');
+    const bow = hw, stern = -hw;
+    const Hh = 11;
+    const yb = base - 2, yt = floor + Hh;
+    const side = (sgn: number) => {
+      bufs.metal.quad(P(stern, sgn * hd, yb), P(bow - 18, sgn * hd, yb), P(bow - 18, sgn * hd, yt), P(stern, sgn * hd, yt), [0, 0], [(bow - 18 - stern) / 2, 0], [(bow - 18 - stern) / 2, Hh / 2], [0, Hh / 2], hullC, (() => { const q = P(0, sgn, 0), o = P(0, 0, 0); return [q[0] - o[0], 0, q[2] - o[2]] as V3; })());
+      bufs.metal.quad(P(bow - 18, sgn * hd, yb), P(bow, 0, yb), P(bow, 0, yt + 2), P(bow - 18, sgn * hd, yt), [0, 0], [9, 0], [9, 6], [0, 5], hullC, (() => { const q = P(1, sgn, 0), o = P(0, 0, 0); return [q[0] - o[0], 0, q[2] - o[2]] as V3; })());
+    };
+    side(1); side(-1);
+    bufs.roofFlat.quad(P(stern, -hd, yt), P(bow - 18, -hd, yt), P(bow - 18, hd, yt), P(stern, hd, yt), [0, 0], [15, 0], [15, 3], [0, 3], deckC, [0, 1, 0]);
+    bufs.roofFlat.tri(P(bow - 18, -hd, yt), P(bow, 0, yt + 2), P(bow - 18, hd, yt), [0, 0], [2, 1], [0, 2], deckC, [0, 1, 0]);
+    walls(bufs.metal, P, hd * 0.4, hd, yb, yt, hullC, [2, 2]);
+    box(bufs.panel, (u, v, y) => P(stern + 12 + u, v, y), 0, 0, 8, hd * 0.8, yt, yt + 13, topC, TEX.panel);
+    box(bufs.misc, (u, v, y) => P(stern + 8 + u, v, y), 0, 0, 1.6, 1.6, yt + 13, yt + 19, C('#2a2a28'));
+    // deck cargo
+    for (let k = 0; k < 9; k++) {
+      const u = stern + 30 + k * 11;
+      if (u > bow - 22) break;
+      for (const v of [-6, 0, 6]) if ((k + v) % 3 !== 0) box(bufs.metal, (uu, vv, y) => P(u + uu, v + vv, y), 0, 0, 5.5, 1.2, yt, yt + 2.6 * (1 + ((k + v) % 2)), CONT[(k * 3 + v + 30) % CONT.length], [2, 2]);
+    }
+    return;
+  }
+  if (t === 'busStop') {
+    box(bufs.panel, P, 0, hd - 0.15, hw, 0.12, floor, floor + 2.2, C('#9a9890'), TEX.panel);
+    shedRoof(bufs.roofCorr, P, hw + 0.3, hd + 0.4, floor + 2.3, 0.2, C('#6a7a8a'));
+    box(bufs.wood, P, 0, hd - 0.6, hw * 0.8, 0.2, floor + 0.45, floor + 0.55, C('#7a6a52'), [1, 1]);
+    return;
+  }
+  if (t === 'controlTower') {
+    box(bufs.panel, P, 0, 0, hw * 0.7, hd * 0.7, base, floor + b.h - 3.5, wallC, TEX.panel);
+    box(bufs.misc, P, 0, 0, hw, hd, floor + b.h - 3.5, floor + b.h - 0.6, C('#2a3a42'));
+    box(bufs.roofFlat, P, 0, 0, hw + 0.4, hd + 0.4, floor + b.h - 0.6, floor + b.h, C('#8a8880'), [8, 8]);
+    box(bufs.misc, P, hw * 0.4, 0, 0.1, 0.1, floor + b.h, floor + b.h + 4, C('#c8c8c0'));
+    return;
+  }
   if (t === 'silo') {
     const r = hw;
     const top = floor + b.h;
@@ -196,7 +293,7 @@ function addBuilding(b: Building, bufs: Record<MatKey, Buf>, heightAt: (x: numbe
   const L = long ? hw : hd, S = long ? hd : hw;
   // map (along, across) to local (u, v)
   const Q = (a: number, y: number, x: number): V3 => (long ? P(a, x, y) : P(x, a, y));
-  const pitch = b.roof === 'tent' ? 1.25 : b.roof === 'shed' ? 0.2 : t === 'barn' || t === 'cowshed' || t === 'warehouse' || t === 'tractorShed' || t === 'barracks' ? 0.42 : 0.62;
+  const pitch = b.roof === 'tent' ? 1.25 : b.roof === 'shed' ? 0.2 : t === 'hangar' ? 0.32 : t === 'barn' || t === 'cowshed' || t === 'warehouse' || t === 'tractorShed' || t === 'barracks' || t === 'station' ? 0.42 : 0.62;
   const rh = S * pitch;
   const o = b.roof === 'tent' ? 0.15 : 0.55;
   const eave = wallTop - o * pitch;
@@ -395,6 +492,18 @@ function addProp(p: Prop, bufs: Record<MatKey, Buf>, heightAt: (x: number, z: nu
       box(bufs.misc, P, 1.4, 0, 0.4, 0.9, g, g + 0.8, C('#1e1e1c'));
       break;
     }
+    case 'pole':
+      box(bufs.misc, P, 0, 0, 0.13, 0.13, g, g + 8.5, C('#4a3e30'));
+      box(bufs.misc, P, 0, 0, 0.08, 0.9, g + 7.9, g + 8.1, C('#4a3e30'));
+      break;
+    case 'woodpile':
+      for (let k = 0; k < 3; k++) cylinder(bufs.wood, P, 0, (k - 1) * 0.5, g + (k === 1 ? 0.45 : 0), 0.22, 2.2, C('#8a6a48'), true, 6);
+      shedRoof(bufs.roofCorr, P, 1.3, 0.9, g + 1.5, 0.15, C('#5a4a3a'));
+      break;
+    case 'bench':
+      box(bufs.wood, P, 0, 0, 0.9, 0.22, g + 0.42, g + 0.5, C('#6a5a40'), [1, 1]);
+      box(bufs.wood, P, 0, 0.22, 0.9, 0.05, g + 0.5, g + 0.9, C('#6a5a40'), [1, 1]);
+      break;
     case 'crane': {
       const col = C('#b08a3a').lerp(rust, 0.35);
       for (const u of [-10, 10]) for (const v of [-1.5, 1.5]) box(bufs.misc, P, u, v, 0.35, 0.35, g, g + 12, col);

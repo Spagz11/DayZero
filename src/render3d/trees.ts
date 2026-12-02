@@ -118,18 +118,25 @@ export class Trees {
       const t = w.tree[i];
       if (!t) continue;
       const forest = w.ground[i] === Ground.Forest;
-      if (forest && hash2(tx, ty, 21) > 0.8) continue;
-      const x = (tx + 0.15 + hash2(tx, ty, 11) * 0.7) * TILE, z = (ty + 0.15 + hash2(tx, ty, 12) * 0.7) * TILE;
-      const s = t === Tree.Bush ? 0.7 + hash2(tx, ty, 13) * 0.8 : 0.85 + hash2(tx, ty, 13) * 0.6;
-      const tall = t === Tree.Spruce ? 1.1 + hash2(tx, ty, 14) * 0.6 : 1;
-      p.set(x, this.heightAt(x, z) - 0.2, z);
-      q.setFromAxisAngle(yAxis, hash2(tx, ty, 15) * Math.PI * 2);
-      sc.set(s, s * tall, s);
-      m.compose(p, q, sc);
-      lists[t].push(m.clone());
-      const v = 0.82 + hash2(tx, ty, 16) * 0.36;
-      const autumn = t === Tree.Birch && hash2(tx, ty, 17) < 0.12;
-      cols[t].push(autumn ? new THREE.Color(1.25 * v, 1.05 * v, 0.55 * v) : new THREE.Color(v, v * (0.95 + hash2(tx, ty, 18) * 0.1), v));
+      const count = forest ? (hash2(tx, ty, 21) > 0.85 ? 1 : 2) : 1;
+      for (let n = 0; n < count; n++) {
+        const sx = tx * 7 + n * 131, sy = ty * 5 + n * 71;
+        // forest tiles hold two trees, mostly the tile's species with some mixing
+        const species = n && forest && hash2(sx, sy, 19) < 0.25 ? (t === Tree.Spruce ? Tree.Birch : t === Tree.Birch ? Tree.Spruce : t) : t;
+        const half = count === 2 ? 0.5 : 1;
+        const ox = count === 2 ? (n ? 0.5 : 0) : 0;
+        const x = (tx + ox + (0.1 + hash2(sx, sy, 11) * 0.8) * half) * TILE, z = (ty + 0.1 + hash2(sx, sy, 12) * 0.8) * TILE;
+        const s = species === Tree.Bush ? 0.7 + hash2(sx, sy, 13) * 0.8 : 0.85 + hash2(sx, sy, 13) * 0.6;
+        const tall = species === Tree.Spruce ? 1.1 + hash2(sx, sy, 14) * 0.6 : 1;
+        p.set(x, this.heightAt(x, z) - 0.2, z);
+        q.setFromAxisAngle(yAxis, hash2(sx, sy, 15) * Math.PI * 2);
+        sc.set(s, s * tall, s);
+        m.compose(p, q, sc);
+        lists[species].push(m.clone());
+        const v = 0.82 + hash2(sx, sy, 16) * 0.36;
+        const autumn = species === Tree.Birch && hash2(sx, sy, 17) < 0.12;
+        cols[species].push(autumn ? new THREE.Color(1.25 * v, 1.05 * v, 0.55 * v) : new THREE.Color(v, v * (0.95 + hash2(sx, sy, 18) * 0.1), v));
+      }
     }
     const g = new THREE.Group();
     for (const k of Object.keys(lists)) {

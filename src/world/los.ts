@@ -18,7 +18,7 @@ export function tileIndexAt(x: number, y: number) {
   return ty * MAP_TILES + tx;
 }
 
-const TREE_OPACITY = [0, 0.16, 0.15, 0.22, 0.2, 0.28];
+const TREE_OPACITY = [0, 0.27, 0.26, 0.36, 0.33, 0.4]; // per 8 m tile
 
 /**
  * @param ah eye height of viewer above ground

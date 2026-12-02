@@ -29,7 +29,8 @@ export type BuildingType =
   | 'warehouse' | 'factory' | 'garage'
   | 'barracks' | 'tent' | 'watchtower' | 'hq'
   | 'huntingStand' | 'huntingShack'
-  | 'fuelStation' | 'cowshed' | 'garageRow' | 'station';
+  | 'fuelStation' | 'cowshed' | 'garageRow' | 'station'
+  | 'hospital' | 'school' | 'hangar' | 'controlTower' | 'radioMast' | 'bunker' | 'castleKeep' | 'castleTower' | 'ship' | 'busStop';
 
 export type RoofKind = 'gable' | 'flat' | 'shed' | 'tent' | 'dome' | 'none';
 
@@ -78,7 +79,7 @@ export interface Poi {
   y: number;
 }
 
-export type SettlementKind = 'town' | 'village' | 'industrial' | 'military' | 'farm' | 'hunting';
+export type SettlementKind = 'city' | 'town' | 'village' | 'industrial' | 'military' | 'airfield' | 'farm' | 'hunting' | 'castle' | 'radio' | 'wreck';
 
 export interface Settlement {
   name: string;
@@ -113,7 +114,7 @@ export interface GroundPatch {
 
 export type PropKind =
   | 'container' | 'tank' | 'crates' | 'pallets' | 'wreckCar' | 'wreckTruck' | 'sandbags' | 'barrels'
-  | 'blocks' | 'pipes' | 'wagon' | 'hay' | 'tractor' | 'crane';
+  | 'blocks' | 'pipes' | 'wagon' | 'hay' | 'tractor' | 'crane' | 'pole' | 'woodpile' | 'bench';
 
 /** Decorative scenery (no loot yet). */
 export interface Prop {
@@ -137,7 +138,7 @@ export interface WorldData {
   pois: Poi[];
   settlements: Settlement[];
   roads: Road[];
-  fences: { x1: number; y1: number; x2: number; y2: number }[];
+  fences: { x1: number; y1: number; x2: number; y2: number; kind?: 'chain' | 'stone' | 'picket' }[];
   /** per tile field index + 1 (0 = not a field) */
   fieldMap: Uint16Array;
   fields: Field[];

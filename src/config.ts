@@ -1,9 +1,9 @@
 // Global constants for DayZero.
 
 /** Metres per tile. */
-export const TILE = 4;
-/** Map size in tiles (prototype: 1024 tiles = ~4 km). Full Kostrova Oblast will be ~5000. */
-export const MAP_TILES = 1024;
+export const TILE = 8;
+/** Map size in tiles: 2560 x 8 m = 20.48 km, the full Kostrova Oblast. */
+export const MAP_TILES = 2560;
 export const MAP_METERS = MAP_TILES * TILE;
 
 /** Loot zone grid: one zone cell = ZONE_CELL tiles. */
@@ -20,7 +20,7 @@ export const TIME_SCALE = 12;
 export const DAY_START_H = 4;
 export const NIGHT_START_H = 22;
 
-export const SURVIVOR_COUNT = 14;
+export const SURVIVOR_COUNT = 60;
 
-export const SAVE_KEY = 'dayzero.save.v4';
+export const SAVE_KEY = 'dayzero.save.v5';
 export const ADMIN_KEY = 'dayzero.admin.v1';

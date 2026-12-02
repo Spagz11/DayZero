@@ -41,31 +41,39 @@ const CROP: Record<Crop, RGB> = {
 
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-export function buildGroundTexture(w: WorldData, size: number) {
+let noiseCache: { seed: number; n1: TNoise; n2: TNoise; n3: TNoise } | null = null;
+const ROOFS: Record<string, string> = {
+  house: '#8a5040', woodHouse: '#6e6458', apartment: '#8e8c84', shop: '#7a7a72', police: '#6a7280', clinic: '#b8b6ae',
+  hospital: '#b8b6ae', school: '#8a8478', church: '#5d7466', barn: '#7a4636', cowshed: '#8a8a84', warehouse: '#8a8c86',
+  factory: '#7a7a74', hangar: '#7c8078', barracks: '#5a6444', tent: '#5d6440', ship: '#5a2a22',
+};
+
+/**
+ * Paints the aerial ground texture for a square region of the map (x0,y0 .. +m metres) at `size` pixels.
+ * `roofs` also stamps building footprints (used for the zoomed-out whole-map texture).
+ */
+export function buildGroundTexture(w: WorldData, size: number, x0 = 0, y0 = 0, m = MAP_METERS, roofs = false) {
   const N = MAP_TILES;
-  const mpp = MAP_METERS / size;
-  const n1 = new TNoise(w.seed + 1), n2 = new TNoise(w.seed + 2), n3 = new TNoise(w.seed + 3);
+  const mpp = m / size;
+  if (!noiseCache || noiseCache.seed !== w.seed) noiseCache = { seed: w.seed, n1: new TNoise(w.seed + 1), n2: new TNoise(w.seed + 2), n3: new TNoise(w.seed + 3) };
+  const { n1, n2, n3 } = noiseCache;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(size, size);
   const d = img.data;
-  const rough = document.createElement('canvas');
-  const rs = size / 4;
-  rough.width = rough.height = rs;
-  const rctx = rough.getContext('2d')!;
-  const rimg = rctx.createImageData(rs, rs);
 
   const { ground, tree, height, fieldMap, fields } = w;
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
-      const mx = (px + 0.5) * mpp, my = (py + 0.5) * mpp;
+      const mx = x0 + (px + 0.5) * mpp, my = y0 + (py + 0.5) * mpp;
       // jittered lookup makes every land-cover border organic instead of tile-shaped
-      const jx = (n1.v(mx / 7, my / 7) - 0.5) * 7, jy = (n1.v(mx / 7 + 40, my / 7 + 40) - 0.5) * 7;
+      const jx = (n1.v(mx / 9, my / 9) - 0.5) * 12 + (n2.v(mx / 3, my / 3) - 0.5) * 3, jy = (n1.v(mx / 9 + 40, my / 9 + 40) - 0.5) * 12 + (n2.v(mx / 3 + 9, my / 3) - 0.5) * 3;
       const tx = clamp(Math.floor((mx + jx) / TILE), 0, N - 1), ty = clamp(Math.floor((my + jy) / TILE), 0, N - 1);
       const ti = ty * N + tx;
       const g = ground[ti];
       const h = height[clamp(Math.floor(my / TILE), 0, N - 1) * N + clamp(Math.floor(mx / TILE), 0, N - 1)];
+      if (mx < 0 || my < 0 || mx > MAP_METERS || my > MAP_METERS) { const k = (py * size + px) * 4; d[k] = 78; d[k + 1] = 86; d[k + 2] = 54; d[k + 3] = 255; continue; }
       const big = n2.fbm(mx / 520, my / 520, 3);
       const mid = n2.v(mx / 70, my / 70);
       const fine = n3.v(mx / 3.2, my / 3.2);
@@ -125,8 +133,8 @@ export function buildGroundTexture(w: WorldData, size: number) {
         }
       }
       if (!water) {
-        const hx0 = height[ty * N + clamp(tx - 2, 0, N - 1)], hx1 = height[ty * N + clamp(tx + 2, 0, N - 1)];
-        const hy0 = height[clamp(ty - 2, 0, N - 1) * N + tx], hy1 = height[clamp(ty + 2, 0, N - 1) * N + tx];
+        const hx0 = height[ty * N + clamp(tx - 1, 0, N - 1)], hx1 = height[ty * N + clamp(tx + 1, 0, N - 1)];
+        const hy0 = height[clamp(ty - 1, 0, N - 1) * N + tx], hy1 = height[clamp(ty + 1, 0, N - 1) * N + tx];
         const shade = clamp(1 + ((hx0 - hx1) + (hy0 - hy1)) * 0.022, 0.78, 1.15);
         const cav = clamp(((hx0 + hx1 + hy0 + hy1) / 4 - h) * 0.03, -0.08, 0.08);
         c = [c[0] * (shade - cav), c[1] * (shade - cav), c[2] * (shade - cav)];
@@ -138,29 +146,26 @@ export function buildGroundTexture(w: WorldData, size: number) {
       }
       const k = (py * size + px) * 4;
       d[k] = c[0]; d[k + 1] = c[1]; d[k + 2] = c[2]; d[k + 3] = 255;
-      if ((px & 3) === 0 && (py & 3) === 0) {
-        const rk = ((py >> 2) * rs + (px >> 2)) * 4;
-        const r = water ? 40 : 235;
-        rimg.data[rk] = rimg.data[rk + 1] = rimg.data[rk + 2] = r;
-        rimg.data[rk + 3] = 255;
-      }
     }
   }
   ctx.putImageData(img, 0, 0);
-  rctx.putImageData(rimg, 0, 0);
 
   // ---- vector details on top ----
-  const s = size / MAP_METERS;
+  const s = size / m;
   ctx.save();
   ctx.scale(s, s);
+  ctx.translate(-x0, -y0);
+  const inView = (x: number, y: number, r: number) => x + r > x0 && y + r > y0 && x - r < x0 + m && y - r < y0 + m;
   const rnd = mulberry32(w.seed + 7);
   for (const p of w.patches) {
+    const tone0 = rnd();
+    if (!inView(p.x, p.y, Math.max(p.w, p.d))) continue;
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.rot);
     if (p.kind === 'garden') {
       // vegetable plots with rows, fenced
-      const tone = rnd();
+      const tone = tone0;
       ctx.fillStyle = tone < 0.4 ? 'rgba(124,116,82,0.55)' : tone < 0.75 ? 'rgba(112,124,70,0.5)' : 'rgba(136,128,90,0.5)';
       ctx.fillRect(-p.w / 2, -p.d / 2, p.w, p.d);
       ctx.strokeStyle = 'rgba(70,72,44,0.25)';
@@ -203,6 +208,7 @@ export function buildGroundTexture(w: WorldData, size: number) {
     ctx.lineJoin = 'round';
     for (const r of w.roads) {
       if (r.kind !== kind) continue;
+      if (!r.pts.some((p) => inView(p.x, p.y, 30))) continue;
       ctx.beginPath();
       r.pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.stroke();
@@ -218,6 +224,17 @@ export function buildGroundTexture(w: WorldData, size: number) {
   stroke('street', 4.8, 'rgb(84,84,80)');
   stroke('main', 9, 'rgba(126,120,96,0.5)');
   stroke('main', 6.6, 'rgb(70,70,68)');
+  if (roofs) {
+    for (const b of w.buildings) {
+      if (!inView(b.x, b.y, 40)) continue;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.rot);
+      ctx.fillStyle = ROOFS[b.type] ?? '#7a6a5a';
+      ctx.fillRect(-b.w / 2, -b.d / 2, b.w, b.d);
+      ctx.restore();
+    }
+  }
   ctx.restore();
-  return { albedo: canvas, rough };
+  return canvas;
 }

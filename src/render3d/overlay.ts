@@ -50,9 +50,10 @@ export class Overlay {
       for (const s of sim.world.settlements) {
         const p = view.project(s.x, view.groundAt(s.x, s.y) + 5, s.y);
         if (p.behind || p.x < -100 || p.y < -50 || p.x > this.w + 100 || p.y > this.h + 50) continue;
-        const big = s.kind === 'town' || s.kind === 'military' || s.kind === 'industrial';
-        if (!big && dist > 4500) continue;
-        ctx.font = `${big ? 600 : 500} ${big ? 15 : 13}px "Oswald", system-ui, sans-serif`;
+        const big = s.kind === 'city' || s.kind === 'town' || s.kind === 'military' || s.kind === 'airfield';
+        if (!big && dist > 5000) continue;
+        if (s.kind === 'hunting' && dist > 2500) continue;
+        ctx.font = `${big ? 600 : 500} ${s.kind === 'city' ? 18 : big ? 15 : 12}px "Oswald", system-ui, sans-serif`;
         ctx.shadowColor = 'rgba(0,0,0,0.85)';
         ctx.shadowBlur = 6;
         ctx.fillStyle = 'rgba(244,240,228,0.95)';

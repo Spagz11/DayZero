@@ -8,7 +8,7 @@ import { spawnLoot } from '../loot/spawn';
 import type { AdminConfig } from '../loot/zones';
 import { Rng, clamp } from '../rng';
 import { heightAt, lineOfSight, tileIndexAt } from '../world/los';
-import { GridAStar } from '../world/path';
+import { navAStar } from '../world/gen';
 import { Building, Ground, LootItem, Settlement, Tree, WorldData } from '../world/types';
 import { Tone, line, thought } from './dialogue';
 import { FIRST_NAMES, SURNAMES, surnameFor } from './names';
@@ -71,7 +71,8 @@ interface Convo {
 const TYPE_VALUE: Record<string, number> = {
   house: 1.1, woodHouse: 1, apartment: 1.6, shop: 1.4, police: 2.4, clinic: 2.2, church: 0.7,
   shed: 0.6, barn: 0.8, silo: 0.3, tractorShed: 0.8, warehouse: 1.3, factory: 1.2, garage: 0.9,
-  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1, cowshed: 0.8, garageRow: 1, station: 1.2,
+  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1, cowshed: 0.8, garageRow: 1, station: 1.2, hospital: 2.6, school: 1.3, hangar: 2.2, controlTower: 2.2,
+  radioMast: 0, bunker: 2.8, castleKeep: 1.4, castleTower: 0.8, ship: 2.4, busStop: 0,
 };
 
 const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
@@ -88,7 +89,7 @@ export class Sim {
   speed = 1;
   weather: WeatherState = newWeather();
   rng = new Rng((Date.now() & 0x7fffffff) ^ 0x2545f491);
-  private nav = new GridAStar(NAV_GRID, NAV_GRID);
+  private nav = navAStar();
   private convos = new Map<number, Convo>();
   private sounds: Sound[] = [];
   private nextConvo = 1;
@@ -306,11 +307,12 @@ export class Sim {
 
   // ---------------------------------------------------------------- main update
 
-  update(dtReal: number) {
-    const total = Math.min(dtReal, 0.25) * this.speed;
+  /** Advance the world. `fast` uses coarse steps (catching up on time you were away). */
+  update(dtReal: number, fast = false) {
+    const total = fast ? dtReal : Math.min(dtReal, 0.25) * this.speed;
     let left = total;
     while (left > 1e-6) {
-      const dt = Math.min(left, 0.1);
+      const dt = Math.min(left, fast ? 0.5 : 0.1);
       left -= dt;
       this.step(dt);
     }
@@ -1096,7 +1098,7 @@ export class Sim {
     let best = -1, bs = 0;
     this.world.settlements.forEach((st, i) => {
       if (i === cur) return;
-      let v = { town: 1.25, village: 1, industrial: 0.9, military: 0.4 + ambition * (T.bravery + T.greed), farm: 0.65, hunting: 0.75 }[st.kind];
+      let v = ({ city: 1.5, town: 1.25, village: 1, industrial: 0.9, military: 0.4 + ambition * (T.bravery + T.greed), airfield: 0.4 + ambition * (T.bravery + T.greed) * 1.1, farm: 0.65, hunting: 0.75, castle: 0.35, radio: 0.3 + ambition * 0.4, wreck: 0.6 } as Record<string, number>)[st.kind] ?? 0.5;
       if (s.archetype === 'Woodsman' && st.kind === 'hunting') v *= 2.2;
       if (s.ambition?.kind === 'military' && s.ambition.target === i && this.gearScore(s) >= 3) v *= 3;
       if (s.ambition?.kind === 'woodsman' && st.kind === 'hunting') v *= 1.6;
@@ -1171,7 +1173,7 @@ export class Sim {
     const minCost = Math.min(r.road, r.forest - 0.1, r.open, 1) * 0.9;
     const sx = clamp(Math.floor(s.x / TILE / NAV_CELL), 0, NAV_GRID - 1), sy = clamp(Math.floor(s.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
     const gx = clamp(Math.floor(g.x / TILE / NAV_CELL), 0, NAV_GRID - 1), gy = clamp(Math.floor(g.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
-    const p = this.nav.find(sx, sy, gx, gy, cost, 70000, minCost);
+    const p = this.nav.find(sx, sy, gx, gy, cost, 120000, minCost);
     if (!p) {
       s.path = [{ x: g.x, y: g.y }];
       s.pathI = 0;
@@ -2472,7 +2474,9 @@ export function typeLabel(t: string) {
     clinic: 'clinic', church: 'church', shed: 'shed', barn: 'barn', silo: 'silo', tractorShed: 'tractor shed',
     warehouse: 'warehouse', factory: 'factory', garage: 'garage', barracks: 'barracks', tent: 'military tent',
     watchtower: 'watchtower', hq: 'headquarters', huntingStand: 'hunting stand', huntingShack: 'hunting shack',
-    fuelStation: 'fuel station', cowshed: 'cowshed', garageRow: 'row of garages', station: 'railway station',
+    fuelStation: 'fuel station', cowshed: 'cowshed', garageRow: 'row of garages', station: 'railway station', hospital: 'hospital', school: 'school',
+    hangar: 'hangar', controlTower: 'control tower', radioMast: 'radio mast', bunker: 'bunker', castleKeep: 'ruined keep',
+    castleTower: 'ruined tower', ship: 'shipwreck', busStop: 'bus stop',
   } as Record<string, string>)[t] ?? t;
 }
 

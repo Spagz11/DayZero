@@ -1,4 +1,4 @@
-import { MAP_TILES, ZONE_CELL, ZONE_GRID } from '../config';
+import { MAP_TILES, TILE, ZONE_CELL, ZONE_GRID } from '../config';
 import { Rng, clamp } from '../rng';
 import type { Building, BuildingType, WorldData } from '../world/types';
 import { ITEM_BY_ID } from './items';
@@ -14,6 +14,11 @@ const FIXED_ZONE: Partial<Record<BuildingType, ZoneId>> = {
   hq: 'military',
   huntingStand: 'hunting',
   huntingShack: 'hunting',
+  hospital: 'medical',
+  hangar: 'military',
+  controlTower: 'military',
+  bunker: 'military',
+  ship: 'coastal',
 };
 
 /** Loot tier: coast (south/east) is poor, north-west is rich. ~0.6 .. 1.8 */
@@ -32,8 +37,8 @@ export function zoneGridAt(world: WorldData, tx: number, ty: number): ZoneId {
 export function buildingZone(world: WorldData, b: Building, rng: Rng): ZoneId {
   const fixed = FIXED_ZONE[b.type];
   if (fixed) return fixed;
-  const jx = b.tx + b.tw / 2 + rng.range(-ZONE_CELL, ZONE_CELL);
-  const jy = b.ty + b.th / 2 + rng.range(-ZONE_CELL, ZONE_CELL);
+  const jx = b.x / TILE + rng.range(-ZONE_CELL * 0.6, ZONE_CELL * 0.6);
+  const jy = b.y / TILE + rng.range(-ZONE_CELL * 0.6, ZONE_CELL * 0.6);
   return zoneGridAt(world, jx, jy);
 }
 
@@ -44,8 +49,8 @@ export function spawnLoot(world: WorldData, b: Building, admin: AdminConfig, rng
   b.loot = [];
   b.lootSpawnedAt = gameTime;
   if (!table) return;
-  const sizeMul = b.type === 'huntingStand' || b.type === 'tent' || b.type === 'watchtower' ? 0.5
-    : b.type === 'apartment' || b.type === 'warehouse' || b.type === 'factory' || b.type === 'hq' ? 1.6 : 1;
+  const sizeMul = b.type === 'radioMast' || b.type === 'busStop' ? 0 : b.type === 'huntingStand' || b.type === 'tent' || b.type === 'watchtower' || b.type === 'castleTower' ? 0.5
+    : b.type === 'apartment' || b.type === 'warehouse' || b.type === 'factory' || b.type === 'hq' || b.type === 'hangar' ? 1.6 : b.type === 'hospital' || b.type === 'ship' || b.type === 'bunker' ? 2.4 : 1;
   const n = Math.round(rng.range(table.min, table.max + 0.99) * admin.lootMultiplier * sizeMul * (0.7 + 0.3 * b.tier));
   const entries = Object.entries(table.items)
     .filter(([id, w]) => ITEM_BY_ID[id] && w > 0)

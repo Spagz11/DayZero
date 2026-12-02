@@ -213,3 +213,26 @@ export function roadSurface() {
   }
   return tex(c);
 }
+
+/** Rough fieldstone masonry for the castle, 3 m x 3 m. */
+export function stoneWall() {
+  const [c, ctx] = canvas(128, 128);
+  ctx.fillStyle = '#7a766e';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 14) {
+    let x = -(R() * 20);
+    while (x < 128) {
+      const w = 14 + R() * 18;
+      const v = 150 + R() * 70;
+      ctx.fillStyle = `rgb(${v},${v * 0.97},${v * 0.9})`;
+      ctx.fillRect(x + 1, y + 1, w - 2, 12);
+      x += w;
+    }
+  }
+  grain(ctx, 128, 128, 30, 2);
+  for (let i = 0; i < 10; i++) {
+    ctx.fillStyle = `rgba(60,80,40,${0.15 + R() * 0.2})`;
+    ctx.beginPath(); ctx.arc(R() * 128, 90 + R() * 38, 6 + R() * 12, 0, Math.PI * 2); ctx.fill();
+  }
+  return tex(c);
+}
