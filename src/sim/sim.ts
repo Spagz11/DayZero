@@ -755,13 +755,20 @@ export class Sim {
     if (s.ambition?.kind === 'gearUp') for (const c of cands) if (c.kind === 'loot') c.score += 0.2;
     cands.push(mk('wander', s.x, s.y, 'Looking around', 0.1));
 
+    // Commitment: a task already under way stays a candidate (people finish what they started)
+    if (g && !reactive && ['loot', 'water', 'travel', 'rest', 'wander'].includes(g.kind) && !cands.some((c) => c.kind === g.kind && c.target === g.target)) {
+      const stillValid = g.kind !== 'loot' || !(s.mem.buildings[g.target!] >= 0 && this.gameTime - s.mem.buildings[g.target!] < 3600 * 8);
+      const same = cands.find((c) => c.kind === g.kind);
+      if (stillValid) cands.push({ ...g, score: same ? same.score : 0.5 });
+    }
     let best = cands[0];
     for (const c of cands) if (c.score > best.score) best = c;
     // Hysteresis: keep doing the current thing unless something is clearly better.
     if (g && g.kind === best.kind && g.target === best.target) return;
     if (g && !reactive) {
       const cur = cands.find((c) => c.kind === g.kind && c.target === g.target);
-      if (cur && cur.score + 0.15 > best.score) return;
+      const progress = Math.hypot(g.x - s.x, g.y - s.y) < 60 ? 0.25 : 0;
+      if (cur && cur.score + 0.3 + progress > best.score) return;
     }
     if (best.kind === 'wander') {
       const p = this.landNear(s.x + this.rng.range(-120, 120), s.y + this.rng.range(-120, 120));
@@ -808,7 +815,7 @@ export class Sim {
         const d = Math.hypot(o.x - s.x, o.y - s.y);
         if ((s.aware[o.id] ?? 0) < 0.5 && d > 40) { this.think(s, 'Lost sight of them.'); s.goal = null; return; }
         if (d < 15) { this.startConvo(s, o); return; }
-        if (Math.hypot(g.x - o.x, g.y - o.y) > 12) { g.x = o.x; g.y = o.y; s.needPath = true; }
+        if (Math.hypot(g.x - o.x, g.y - o.y) > 12) { g.x = o.x; g.y = o.y; if (d > 45) s.needPath = true; }
         break;
       }
       case 'holdup': {
@@ -816,7 +823,7 @@ export class Sim {
         const d = Math.hypot(o.x - s.x, o.y - s.y);
         if ((s.aware[o.id] ?? 0) < 0.4 && d > 30) { this.think(s, 'Lost them.'); s.goal = null; return; }
         if (d < 13) { this.startHoldup(s, o); return; }
-        if (Math.hypot(g.x - o.x, g.y - o.y) > 8) { g.x = o.x; g.y = o.y; s.needPath = true; }
+        if (Math.hypot(g.x - o.x, g.y - o.y) > 8) { g.x = o.x; g.y = o.y; if (d > 45) s.needPath = true; }
         break;
       }
       case 'follow': {
@@ -1036,6 +1043,12 @@ export class Sim {
       if (gr === Ground.Marsh) return 2.2;
       return r.open + cautious;
     };
+    // short hop with nothing in the way: just walk straight there
+    if (Math.hypot(g.x - s.x, g.y - s.y) < 45 && this.clearLine(s.x, s.y, g.x, g.y)) {
+      s.path = [{ x: g.x, y: g.y }];
+      s.pathI = 0;
+      return;
+    }
     const minCost = Math.min(r.road, r.forest - 0.1, r.open, 1) * 0.9;
     const sx = clamp(Math.floor(s.x / TILE / NAV_CELL), 0, NAV_GRID - 1), sy = clamp(Math.floor(s.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
     const gx = clamp(Math.floor(g.x / TILE / NAV_CELL), 0, NAV_GRID - 1), gy = clamp(Math.floor(g.y / TILE / NAV_CELL), 0, NAV_GRID - 1);
@@ -1052,8 +1065,29 @@ export class Sim {
       pts.push({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE, y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE });
     }
     if (p[p.length - 1] === gy * NAV_GRID + gx) pts.push({ x: g.x, y: g.y });
-    s.path = pts;
+    // drop waypoints that lie behind us (grid cell centres), which caused the back-and-forth shuffle
+    while (pts.length > 1 && Math.hypot(pts[1].x - s.x, pts[1].y - s.y) <= Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) + 0.5) pts.shift();
+    // skip ahead to the furthest waypoint we can walk to in a straight line
+    let skip = 0;
+    for (let k = Math.min(pts.length - 1, 6); k > 0; k--) if (this.clearLine(s.x, s.y, pts[k].x, pts[k].y)) { skip = k; break; }
+    s.path = pts.slice(skip);
     s.pathI = 0;
+  }
+
+  /** True when the straight walk between two points crosses no water, rock or building walls. */
+  clearLine(ax: number, ay: number, bx: number, by: number) {
+    const d = Math.hypot(bx - ax, by - ay);
+    const n = Math.ceil(d / 2);
+    const startB = this.world.bmap[tileIndexAt(ax, ay)], endB = this.world.bmap[tileIndexAt(bx, by)];
+    for (let k = 1; k < n; k++) {
+      const x = ax + ((bx - ax) * k) / n, y = ay + ((by - ay) * k) / n;
+      const i = tileIndexAt(x, y);
+      const gr = this.world.ground[i];
+      if (gr === Ground.Sea || gr === Ground.Lake || gr === Ground.Rock || gr === Ground.River) return false;
+      const b = this.world.bmap[i];
+      if (b && b !== startB && b !== endB) return false;
+    }
+    return true;
   }
 
   private act(s: Survivor, dt: number) {
@@ -1102,6 +1136,17 @@ export class Sim {
       const o = g.target! >= 0 ? this.survivors[g.target!] : null;
       if (o) s.heading = Math.atan2(o.y - s.y, o.x - s.x);
       return;
+    }
+    // close to a moving person: steer straight at them instead of re-planning paths every second
+    const mover = ['approach', 'holdup', 'escort', 'follow'].includes(g.kind) && g.target !== undefined && g.target >= 0 ? this.survivors[g.target] : null;
+    if (mover && mover.alive) {
+      const dd = Math.hypot(mover.x - s.x, mover.y - s.y);
+      if (dd < 45 && this.clearLine(s.x, s.y, mover.x, mover.y)) {
+        s.needPath = false;
+        const tx = g.kind === 'escort' ? g.x : mover.x, ty = g.kind === 'escort' ? g.y : mover.y;
+        s.path = g.kind === 'follow' ? [] : [{ x: tx, y: ty }];
+        s.pathI = 0;
+      }
     }
     if (s.needPath) return;
     if (s.pathI >= s.path.length) {
@@ -1656,7 +1701,11 @@ export class Sim {
           const off = ((grp.members.indexOf(s.id) % 3) - 1) * 5;
           const ex = L.x - Math.cos(L.heading) * 6 + Math.cos(L.heading + Math.PI / 2) * off, ey = L.y - Math.sin(L.heading) * 6 + Math.sin(L.heading + Math.PI / 2) * off;
           const g = s.goal;
-          if (g?.kind === 'escort' && Math.hypot(g.x - ex, g.y - ey) > 10) { g.x = ex; g.y = ey; s.needPath = true; }
+          if (g?.kind === 'escort') {
+            const far = Math.hypot(g.x - ex, g.y - ey) > 25;
+            g.x = ex; g.y = ey;
+            if (far && d > 45) s.needPath = true;
+          }
           out.push(mk('escort', ex, ey, `Sticking with ${L.first}`, d > 30 ? 1.05 : 0.62, L.id));
         }
       }

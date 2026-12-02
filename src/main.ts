@@ -123,7 +123,7 @@ async function boot() {
     if (!prev) return;
     const cur = { x: e.clientX, y: e.clientY };
     pointers.set(e.pointerId, cur);
-    if (Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 10) moved = true;
+    if (Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 14) moved = true;
     if (pointers.size === 1) {
       if (painting()) { paintAt(cur.x, cur.y); return; }
       if (!moved) return;
@@ -153,18 +153,20 @@ async function boot() {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) two = null;
     if (!had || pointers.size > 0) return;
-    if (!moved && performance.now() - downAt.t < 550 && !adm.paintMode) {
-      // tap: a survivor's figure, marker or name label selects them; otherwise the nearest within reach
-      let best = overlay.hitTest(e.clientX, e.clientY), bd = 48;
-      if (best < 0) {
-        for (const s of sim.survivors) {
-          if (!s.alive) continue;
-          const p = view.project(s.x, view.groundAt(s.x, s.y) + 0.9, s.y);
-          if (p.behind) continue;
-          const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
-          if (d < bd) { bd = d; best = s.id; }
-        }
+    if (!moved && performance.now() - downAt.t < 700 && !adm.paintMode) {
+      // tap: measured against where everyone is *right now* (feet to name label), with a generous finger-sized target
+      let best = -1, bd = 46;
+      for (const sv of sim.survivors) {
+        if (!sv.alive) continue;
+        const gy = view.groundAt(sv.x, sv.y);
+        const feet = view.project(sv.x, gy, sv.y);
+        if (feet.behind) continue;
+        const head = view.project(sv.x, gy + 2.1, sv.y);
+        const label = { x: head.x, y: head.y - 22 };
+        const d = distToSegment(e.clientX, e.clientY, feet.x, feet.y, label.x, label.y);
+        if (d < bd) { bd = d; best = sv.id; }
       }
+      if (best < 0) best = overlay.hitTest(e.clientX, e.clientY);
       if (best >= 0) ui.select(best);
       else if (ui.mode === 'survivor') ui.close();
     }
@@ -266,3 +268,10 @@ boot().catch((err) => {
   console.error(err);
   loadMsg('Something went wrong: ' + (err?.message ?? err));
 });
+
+function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number) {
+  const dx = bx - ax, dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
