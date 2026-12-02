@@ -122,7 +122,7 @@ export class UI {
         const o = sim.survivors[+id];
         const name = m.knowsName ? o.first : `Stranger <span class="sub">(${o.first})</span>`;
         const cls = m.trust > 0.25 ? 'good' : m.trust < -0.2 ? 'bad' : '';
-        const rel = m.trust > 0.5 ? 'trusts' : m.trust > 0.15 ? 'likes' : m.trust < -0.35 ? 'hates' : m.trust < -0.1 ? 'distrusts' : m.met ? 'met' : 'has seen';
+        const rel = s.grudges.includes(o.id) ? 'wants revenge' : m.note ? m.note : m.trust > 0.5 ? 'trusts' : m.trust > 0.15 ? 'likes' : m.trust < -0.35 ? 'hates' : m.trust < -0.1 ? 'distrusts' : m.met ? 'met' : 'has seen';
         return `<div class="row tap" data-act="select" data-id="${o.id}"><span>${name}</span><span class="tag ${cls}">${rel}</span></div>`;
       }).join('') || '<span class="sub">Nobody yet.</span>';
     const searched = Object.values(s.mem.buildings).filter((v) => v >= 0).length;
@@ -130,13 +130,24 @@ export class UI {
     const deaths = s.mem.deaths.slice(-4).reverse().map((d) => `<div class="row"><span>${d.cause}</span><span class="sub">${sim.placeName(d.x, d.y)}</span></div>`).join('');
     const avoid = s.mem.avoid.filter((a) => a.until > sim.gameTime).map((a) => `<span class="tag bad">${sim.placeName(a.x, a.y)}: ${a.why}</span>`).join('');
     const alive = s.alive ? fmtDuration(sim.gameTime - s.lifeStart) : '—';
+    const steps = sim.ambitionSteps(s);
+    const aim = s.ambition ? `<div class="section"><h4>Aim</h4><div><b>${esc(s.ambition.label)}</b></div>
+      <div class="steps">${steps.map((st) => `<div class="step-row ${st.done ? 'done' : ''}">${st.done ? '✓' : '○'} ${esc(st.text)}</div>`).join('')}</div></div>` : '';
+    const grp = sim.groupOf(s);
+    const group = grp ? `<div class="section"><h4>Group</h4><div class="tags">${grp.members.map((id) => {
+      const m = sim.survivors[id];
+      return `<span class="tag tap ${id === grp.leader ? 'good' : ''}" data-act="select" data-id="${id}">${esc(m.first)}${id === grp.leader ? ' (leader)' : ''}</span>`;
+    }).join('')}</div></div>` : '';
     return `
       <div class="kicker">${s.archetype} · Life #${s.lives}</div>
       <div class="sub">${archetypeDesc(s.archetype)}</div>
       <div class="activity">${esc(activity)}</div>
       ${s.thought ? `<div class="thought">“${esc(s.thought)}”</div>` : ''}
+      ${aim}
+      ${group}
       <div class="section"><h4>Condition</h4><div class="bars">
         ${bar('Health', s.health, '#b3412f')}${bar('Water', s.water, '#5a86a8')}${bar('Food', s.food, '#b08a3e')}${bar('Energy', s.energy, '#7f9a52')}
+        ${bar('Fear', s.fear * 100, '#8a6aa8')}${bar('Morale', s.morale * 100, '#c8a24a')}
       </div><div class="sub" style="margin-top:6px">Alive for ${alive} · ${s.pace} · ${s.light ? 'flashlight on' : 'no light'}</div></div>
       <div class="section"><h4>Inventory</h4><div class="tags">${invHtml}</div></div>
       <div class="section"><h4>People</h4>${people}</div>
@@ -155,7 +166,7 @@ export class UI {
     return list.map((s) => {
       const act = s.alive ? (s.busyLabel && sim.now < s.busyUntil ? s.busyLabel : s.goal?.label ?? 'Idle') : 'Dead';
       return `<div class="row tap ${s.alive ? '' : 'dead'}" data-act="select" data-id="${s.id}">
-        <div><div><b>${esc(fullName(s))}</b> <span class="sub">${s.archetype}</span></div><div class="sub">${esc(act)}</div></div>
+        <div><div><b>${esc(fullName(s))}</b> <span class="sub">${s.archetype}</span></div><div class="sub">${esc(act)}</div>${s.ambition ? `<div class="sub">Aim: ${esc(s.ambition.label)}${s.group ? ' · in a group' : ''}</div>` : ''}</div>
         <div class="sub" style="text-align:right">${s.alive ? fmtDuration(sim.gameTime - s.lifeStart) : '—'}<br>life #${s.lives}</div>
       </div>`;
     }).join('');

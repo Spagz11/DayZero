@@ -157,3 +157,8 @@ input[type=range] { width: 100%; accent-color: var(--brass); }
 }
 .summary-list { margin: 6px 0 0; padding-left: 18px; }
 .summary-list li { margin: 3px 0; }
+
+.steps { margin-top: 4px; }
+.step-row { font-size: 13px; color: var(--text); padding: 1px 0; }
+.step-row.done { color: var(--muted); text-decoration: line-through; }
+.tag.tap { cursor: pointer; }

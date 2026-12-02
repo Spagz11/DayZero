@@ -74,7 +74,19 @@ export interface Memory {
 
 export type GoalKind =
   | 'travel' | 'loot' | 'water' | 'rest' | 'approach' | 'talk' | 'avoid' | 'hide' | 'follow'
-  | 'investigate' | 'lootBody' | 'wander' | 'idle';
+  | 'investigate' | 'lootBody' | 'wander' | 'idle'
+  | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt';
+
+export type AmbitionKind =
+  | 'gearUp' | 'military' | 'bandit' | 'watcher' | 'revenge' | 'company' | 'woodsman' | 'settle' | 'samaritan';
+
+export interface Ambition {
+  kind: AmbitionKind;
+  label: string;
+  /** survivor id (revenge), settlement index (watcher / military) or building id (settle) */
+  target: number;
+  since: number; // game time
+}
 
 export interface Goal {
   kind: GoalKind;
@@ -85,6 +97,8 @@ export interface Goal {
   since: number; // game time
   until?: number; // real ms
   score: number;
+  /** reached the spot (overwatch, ambush, holdout) */
+  arrived?: boolean;
 }
 
 export interface SpeechLine {
@@ -133,6 +147,15 @@ export interface Survivor {
   lastY: number;
   needPath: boolean;
   lastDest?: number;
+  // ---- Phase 2
+  fear: number; // 0..1
+  morale: number; // 0..1
+  ambition: Ambition | null;
+  group: number; // 0 = alone
+  grudges: number[];
+  /** set when robbed while asleep; discovered on waking */
+  betrayedBy: number;
+  nextAmbitionCheck: number; // real ms
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {

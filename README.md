@@ -16,6 +16,20 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 3 (Phase 2: the brain)
+- **Aims and plans:** every survivor picks a long-term aim from personality, gear and history
+  (gear up, raid the military base, banditry, keep watch from high ground, revenge, find company, live off
+  the forest, hold out somewhere safe, help others) and works through its steps. Shown in their panel.
+- **Terrain tactics:** the world is analysed for overwatch spots (high ground, cover, clear view) and
+  ambush buildings overlooking water pumps, wells and fuel stations. Watchers and bandits use them.
+- **Hold-ups:** armed survivors can rob people at gunpoint. Victims comply, run, or stand their ground
+  (if armed or with their group), remember who did it, and may want revenge.
+- **Groups:** survivors can team up after a good conversation, follow a leader, warn each other,
+  share food and water, split up, and sometimes betray a sleeping companion.
+- **Emotions:** fear and morale rise and fall with what happens to them and change their decisions.
+- **Map:** denser industrial/military/farm compounds with props, meandering rivers and roads,
+  a railway with a station and freight wagons, abandoned cars. Tap a survivor (or their name) to select them.
+
 ## Version 2 (3D)
 - Real-time 3D (three.js): a baked aerial ground texture (muted strip fields, meadows, dark forest canopy,
   gardens, yards), real hills, textured buildings (plaster, timber, concrete panel blocks, corrugated metal;

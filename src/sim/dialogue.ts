@@ -36,6 +36,22 @@ const L = {
   farewell_warm: ['Stay safe out there.', 'Good luck, friend.', 'Maybe see you around.'],
   farewell_cold: ['Don\'t follow me.', 'We\'re done here.', 'Go on then.'],
   night: ['It\'s getting dark. Be careful.', 'Too dark to be out here.'],
+  holdup: ['Hands up! Don\'t move!', 'Stop right there. Hands where I can see them!', 'Freeze! Don\'t even think about it.', 'On your knees. Now!'],
+  holdup_revenge: ['Remember me, {name}? Hands up.', 'Hello again, {name}. My turn now.', '{name}! Don\'t move. You owe me.'],
+  demand: ['Drop the bag. Slowly.', 'Everything on the ground. Now.', 'Empty your pockets. Quick.'],
+  comply: ['Okay, okay! Don\'t shoot!', 'Alright! Take it, just don\'t shoot!', 'Please… I\'m doing it, I\'m doing it!'],
+  dismiss: ['Now walk away. Don\'t look back.', 'Go. And don\'t follow me.', 'Turn around and walk. Slowly.'],
+  flee: ['No way!', 'Not today!', 'Forget it!'],
+  chase: ['Get back here!', 'Run then, coward!', 'Next time I won\'t ask!'],
+  standoff: ['I\'ve got a gun too. Walk away.', 'Think hard. I\'m armed as well.', 'You really want to try this?'],
+  backoff: ['…Fine. Another day.', 'Easy. I\'m going.', 'Not worth it. Walk.'],
+  propose: ['We\'d have better odds together.', 'Want to stick together for a while?', 'Two pairs of eyes are better than one. Team up?'],
+  accept: ['Alright. Let\'s stick together.', 'Deal. Watch my back, I\'ll watch yours.', 'Sure. I\'m tired of being alone.'],
+  decline: ['I work alone.', 'No offence, but no.', 'Better I go my own way.'],
+  alert: ['Movement, {dir}!', 'Contact! {dir}!', 'Someone\'s out there, {dir}.', 'Get down! {dir}!'],
+  share: ['Here, drink. You look terrible.', 'Take this. We need you on your feet.', 'Eat something. I\'ve got extra.'],
+  follow_me: ['Stay close.', 'This way. Keep up.', 'Follow me.'],
+  leaving: ['I\'m going my own way.', 'This isn\'t working. Good luck.', 'Time to split up.'],
   rain: ['This rain won\'t stop.', 'Soaked to the bone.'],
 };
 
@@ -60,6 +76,12 @@ const THOUGHTS = {
   looted: ['Someone already cleared this place.', 'Door\'s open. Someone was here.', 'Picked clean.'],
   night: ['It\'s too dark. Find shelter.', 'Night. Nobody moves at night unless they have to.'],
   rest: ['Just a few hours of sleep…', 'Safe enough here. Rest.'],
+  overwatch: ['Good view from here. Nobody gets past without me seeing.', 'Patience. They always come for the water.', 'Settle in. Watch the street.'],
+  ambush: ['Sooner or later someone comes for water.', 'Quiet now. Wait for them.', 'Stay in the shadows. Let them come.'],
+  scared: ['My hands won\'t stop shaking.', 'I can\'t do this.', 'Everyone out here wants me dead.'],
+  lowMorale: ['What\'s even the point any more…', 'Another day. Same nightmare.', 'Just keep moving. Don\'t think.'],
+  robbed: ['Took everything. Bastard.', 'I\'ll find you. I swear I\'ll find you.', 'Stupid. I should have run.'],
+  betrayed: ['My pack… gone. And so is my "friend".', 'I trusted them. Never again.'],
 };
 
 export type ThoughtKey = keyof typeof THOUGHTS;

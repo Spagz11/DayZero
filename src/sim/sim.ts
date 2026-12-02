@@ -13,8 +13,16 @@ import { Building, Ground, LootItem, Settlement, Tree, WorldData } from '../worl
 import { Tone, line, thought } from './dialogue';
 import { FIRST_NAMES, SURNAMES, surnameFor } from './names';
 import {
-  ARCHETYPES, Goal, GoalKind, PersonMemory, Survivor, emptyMemory, fullName, makeTraits, routeFor,
+  ARCHETYPES, AmbitionKind, Goal, GoalKind, PersonMemory, Survivor, emptyMemory, fullName, makeTraits, routeFor,
 } from './survivor';
+import { Hotspot, analyseTerrain } from './tactics';
+
+export interface Group {
+  id: number;
+  members: number[];
+  leader: number;
+  since: number;
+}
 import { GAME_DAY, WeatherState, darkness, moonLight, newWeather, updateWeather } from './time';
 
 export interface LogEntry {
@@ -85,6 +93,10 @@ export class Sim {
   private spawnPoints: { x: number; y: number }[] = [];
   private bGrid = new Map<number, number[]>();
   private respawnCheckAt = 0;
+  hotspots: Hotspot[] = [];
+  groups = new Map<number, Group>();
+  private nextGroup = 1;
+  private lastStake = new Map<number, number>();
   onLog?: (e: LogEntry) => void;
 
   constructor(world: WorldData, admin: AdminConfig) {
@@ -96,6 +108,7 @@ export class Sim {
       this.bGrid.get(k)!.push(b.id);
     }
     this.findSpawnPoints();
+    this.hotspots = analyseTerrain(world, (x, y) => this.placeName(x, y));
   }
 
   // ---------------------------------------------------------------- setup
@@ -155,6 +168,7 @@ export class Sim {
         busyUntil: 0, busyLabel: '', thought: '', thoughtAt: 0, lines: [], mem: emptyMemory(), aware: {},
         convo: 0, lives: 1, lifeStart: this.gameTime, totalTime: 0, light: false,
         nextThink: this.rng.range(0, 2000), nextPerceive: this.rng.range(0, 500), stuck: 0, lastX: 0, lastY: 0, needPath: false,
+        fear: 0.25, morale: 0.55, ambition: null, group: 0, grudges: [], betrayedBy: -1, nextAmbitionCheck: this.rng.range(3000, 15000),
       };
       this.placeAtSpawn(s);
       // stagger starting needs so they don't all behave identically
@@ -352,6 +366,11 @@ export class Sim {
     if (s.water <= 0 || s.food <= 0) s.health -= dt * 0.35 * ((s.water <= 0 ? 1 : 0) + (s.food <= 0 ? 0.6 : 0));
     else if (s.food > 50 && s.water > 50) s.health = Math.min(100, s.health + dt * 0.04);
     if (s.energy <= 0) s.health -= dt * 0.05;
+    // emotions drift back towards a baseline set by personality and circumstances
+    const baseFear = s.traits.caution * 0.22 + (this.dark > 0.7 && !s.group ? 0.1 : 0) + (s.health < 40 ? 0.15 : 0);
+    s.fear = clamp(s.fear + (baseFear - s.fear) * dt * 0.015, 0, 1);
+    const baseMorale = clamp(0.42 + Math.min(this.gearScore(s), 10) * 0.03 + (s.group ? 0.15 : 0) - (s.water < 25 ? 0.2 : 0) - (s.food < 25 ? 0.15 : 0) - (s.health < 50 ? 0.15 : 0), 0, 1);
+    s.morale = clamp(s.morale + (baseMorale - s.morale) * dt * 0.006, 0, 1);
     if (s.health <= 0) this.die(s, s.water <= 0 ? 'thirst' : s.food <= 0 ? 'starvation' : 'exhaustion');
   }
 
@@ -368,6 +387,12 @@ export class Sim {
     s.goal = null;
     s.path = [];
     s.lines = [];
+    for (const m of this.mates(s)) {
+      m.morale = clamp(m.morale - 0.3, 0, 1);
+      m.fear = clamp(m.fear + 0.15, 0, 1);
+      if (Math.hypot(m.x - s.x, m.y - s.y) < 200) this.think(m, `${s.first}… no. Not ${s.first}.`);
+    }
+    if (s.group) this.leaveGroup(s, 'died', true);
     this.addLog('death', [s.id], `${fullName(s)} died of ${cause} in ${place} after ${fmtDuration(this.gameTime - s.lifeStart)}.`);
   }
 
@@ -382,6 +407,10 @@ export class Sim {
     s.aware = {};
     s.busyUntil = 0;
     s.busyLabel = '';
+    s.fear = 0.35;
+    s.morale = 0.35;
+    s.ambition = null;
+    s.nextAmbitionCheck = this.now + 8000;
     this.placeAtSpawn(s);
     const d = s.mem.deaths[s.mem.deaths.length - 1];
     const where = d ? this.placeName(d.x, d.y) : '';
@@ -402,10 +431,12 @@ export class Sim {
 
   private perceive(s: Survivor, dt: number) {
     const w = this.world;
-    const range = this.sightRange();
+    const posted = (s.goal?.kind === 'overwatch' || s.goal?.kind === 'ambush') && s.goal.arrived;
+    const binocs = posted && s.inv.some((i) => i.id === 'binoculars' || i.id === 'svd');
+    const range = this.sightRange() * (binocs ? 1.7 : 1);
     const dark = this.dark;
     const mask = 1 - this.weather.rain * 0.45 - this.weather.wind * 0.2;
-    const eye = s.pace === 'crouch' || s.pace === 'still' && s.goal?.kind === 'hide' ? 1.0 : 1.7;
+    const eye = s.pace === 'crouch' || s.pace === 'still' && (s.goal?.kind === 'hide' || posted) ? 1.0 : 1.7;
     const inSettlement = this.settlementOf(s.x, s.y);
     if (inSettlement >= 0) s.mem.settlements[inSettlement] = this.gameTime;
 
@@ -443,6 +474,15 @@ export class Sim {
         m.lastT = this.gameTime;
         if (prev < 1) {
           m.seen++;
+          if (!s.group || s.group !== o.group) {
+            s.fear = clamp(s.fear + this.visibleThreat(o) * 0.15 * (1 - s.traits.bravery * 0.5), 0, 1);
+            // warn the group
+            const mates = this.mates(s).filter((x) => Math.hypot(x.x - s.x, x.y - s.y) < 80);
+            if (mates.length && m.trust < 0.3 && !s.convo) {
+              for (const x of mates) x.aware[o.id] = Math.max(x.aware[o.id] ?? 0, 1.05);
+              this.speak(s, line(this.rng, 'alert', 'neutral', { dir: compass(s.x, s.y, o.x, o.y) }));
+            }
+          }
           this.reactToPerson(s, o, gain > 0.4);
         }
       }
@@ -521,6 +561,10 @@ export class Sim {
 
   private reactToPerson(s: Survivor, o: Survivor, sawThem: boolean) {
     if (s.convo || this.now < s.busyUntil && s.busyLabel === 'Sleeping') return;
+    if (s.group && s.group === o.group) return;
+    // followers let the leader do the talking; they hold position unless it's personal
+    const grp = this.groupOf(s);
+    const follower = !!grp && grp.leader !== s.id;
     const m = this.personMem(s, o);
     if (this.now - m.lastEncounterReal < 60000) return;
     m.lastEncounterReal = this.now;
@@ -534,19 +578,40 @@ export class Sim {
     const name = m.knowsName ? o.first : 'someone';
     const n = () => this.rng.range(0, 0.25);
 
-    const scores: Record<'talk' | 'hide' | 'avoid' | 'follow' | 'ignore', number> = {
+    const armed = this.hasWeapon(s);
+    const a = s.ambition;
+    const isRevengeTarget = a?.kind === 'revenge' && a.target === o.id;
+    const lyingInWait = s.goal?.kind === 'ambush' && !!s.goal.arrived;
+    const watching = s.goal?.kind === 'overwatch' && !!s.goal.arrived;
+    const theirBackup = this.mates(o).filter((x) => Math.hypot(x.x - o.x, x.y - o.y) < 50).length;
+    const crooked = T.greed * (1 - T.honesty);
+    const fear = s.fear;
+    const scores: Record<'talk' | 'hide' | 'avoid' | 'follow' | 'ignore' | 'holdup', number> = {
+      holdup: !armed || threat > 0.45 ? -9 : 0.1 + crooked * 1.3 + gearEnvy * 0.4 + (a?.kind === 'bandit' ? 0.45 : 0) + (lyingInWait ? 0.6 : 0)
+        + (isRevengeTarget ? 1.2 : 0) + (s.morale < 0.25 ? 0.15 : 0) - theirBackup * 0.5 - fear * 0.4 - (follower ? 0.4 : 0) + n(),
       talk: T.sociability * 0.8 + desperate * 0.7 + m.trust * 0.7 - T.caution * 0.5 - threat * 0.5 + (theyKnow ? 0.15 : -0.1) - dark * 0.3 + n(),
       hide: T.caution * 0.7 + (theyKnow ? -0.4 : 0.25) + threat * 0.3 - T.bravery * 0.2 + n(),
       avoid: T.caution * 0.5 + threat * 0.6 - T.bravery * 0.3 - m.trust * 0.5 + (theyFaceMe && theyKnow ? 0.2 : 0) + n(),
       follow: T.greed * 0.5 * gearEnvy + (1 - T.honesty) * 0.3 * gearEnvy + (theyKnow ? -0.5 : 0.1) - T.caution * 0.2 + n(),
       ignore: 0.25 + T.bravery * 0.15 - T.caution * 0.2 + (s.goal?.kind === 'water' && s.water < 30 ? 0.3 : 0) + n(),
     };
+    scores.hide += fear * 0.5 + (watching || lyingInWait ? 0.3 : 0);
+    scores.avoid += fear * 0.4 + (isRevengeTarget ? -0.6 : 0);
+    scores.talk += (a?.kind === 'company' ? 0.35 : 0) + (a?.kind === 'samaritan' ? 0.2 : 0) - (follower ? 0.5 : 0) - (isRevengeTarget ? 2 : 0) - (s.grudges.includes(o.id) ? 1 : 0);
+    scores.follow += isRevengeTarget && !armed ? 0.7 : 0;
+    if (watching && !isRevengeTarget) scores.ignore += 0.6; // stay on the hill and keep watching
+    if (follower) scores.ignore += 0.3;
     if (m.trust < -0.4) { scores.talk -= 0.6; scores.avoid += 0.4; }
     let choice: keyof typeof scores = 'ignore';
     for (const k of Object.keys(scores) as (keyof typeof scores)[]) if (scores[k] > scores[choice]) choice = k;
 
     const where = this.placeName(o.x, o.y);
     switch (choice) {
+      case 'holdup':
+        this.think(s, isRevengeTarget ? `${o.first}. Finally.` : lyingInWait ? 'Here we go. Nice and easy.' : `${name} looks easy. Let's see what they're carrying.`);
+        this.setGoal(s, 'holdup', o.x, o.y, `Moving in on ${this.callName(s, o)}`, 1.7, o.id, this.now + 60000);
+        if (lyingInWait) this.addLog('event', [s.id, o.id], `${s.first} spots ${o.first} at ${where} from their hiding place and moves in.`);
+        break;
       case 'talk':
         this.think(s, m.met ? `${name}! I know them. Let's go say hello.` : desperate > 0 ? 'Maybe they have water. I have to risk it.' : 'Another survivor. Could be a friend…');
         this.setGoal(s, 'approach', o.x, o.y, `Approaching ${this.callName(s, o)}`, 1.4, o.id);
@@ -570,7 +635,10 @@ export class Sim {
         this.addLog('event', [s.id, o.id], `${s.first} spots ${o.first} near ${where} and quietly starts following.`);
         break;
       default:
-        if (sawThem) this.think(s, `Someone near ${where}. Keep an eye on them.`);
+        if (watching) {
+          this.think(s, `${name} at ${where}. ${threat > 0.4 ? 'Armed.' : 'Doesn\'t look armed.'} They haven't seen me.`);
+          this.addLog('event', [s.id, o.id], `${s.first}, watching from the high ground, spots ${o.first} near ${where}.`);
+        } else if (sawThem) this.think(s, `Someone near ${where}. Keep an eye on them.`);
     }
   }
 
@@ -607,9 +675,31 @@ export class Sim {
     if (this.now < s.busyUntil) return;
     s.busyLabel = '';
     this.consume(s);
+    this.groupCare(s);
+    if (this.now >= s.nextAmbitionCheck) {
+      s.nextAmbitionCheck = this.now + 30000 + this.rng.range(0, 10000);
+      this.updateAmbition(s);
+      if (s.morale < 0.2 && this.rng.chance(0.3)) this.think(s, thought(this.rng, 'lowMorale'));
+      else if (s.fear > 0.7 && this.rng.chance(0.3)) this.think(s, thought(this.rng, 'scared'));
+      // groups break up when trust in the leader is gone
+      const grp = this.groupOf(s);
+      if (grp && grp.leader !== s.id && this.personMem(s, this.survivors[grp.leader]).trust < -0.2) {
+        this.speak(s, line(this.rng, 'leaving'));
+        this.leaveGroup(s, `lost faith in ${this.survivors[grp.leader].first}`);
+      }
+    }
+    if (this.maybeBetray(s)) return;
 
     const g = s.goal;
-    const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody'].includes(g.kind);
+    const needyNow = (s.water < 38 && this.count(s, 'drink') === 0) || (s.food < 32 && this.count(s, 'food') === 0) || s.energy < 15;
+    // long stake-outs: keep at it until the time is up or needs win
+    if (g && (g.kind === 'overwatch' || g.kind === 'ambush' || g.kind === 'holdout')) {
+      if ((g.until && this.now > g.until) || needyNow || (this.dark > 0.85 && g.kind !== 'holdout')) {
+        if (g.arrived) this.think(s, g.kind === 'ambush' ? 'Nobody\'s coming. Move on.' : 'Time to move.');
+        s.goal = null;
+      } else return;
+    }
+    const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody', 'holdup'].includes(g.kind);
     if (reactive && g!.until && this.now > g!.until) s.goal = null;
     else if (reactive && !(s.water < 10 && this.count(s, 'drink') === 0)) {
       this.updateReactive(s);
@@ -650,6 +740,19 @@ export class Sim {
       const score = 0.4 + (lt ? 0 : 0.3) + (drinks === 0 && !cands.some((c) => c.kind === 'water') ? thirst * 1.2 : 0);
       cands.push(mk('travel', dest.x, dest.y, dest.label, score, dest.i));
     }
+    for (const c of this.ambitionCandidates(s, needyNow || (thirst > 0.35 && drinks === 0) || (hunger > 0.4 && foods === 0), mk)) cands.push(c);
+    const grp = this.groupOf(s);
+    if (grp && grp.leader !== s.id) {
+      // followers don't wander off on their own trips; they loot near the leader
+      for (const c of cands) {
+        if (c.kind === 'travel') c.score *= 0.2;
+        if (c.kind === 'loot') {
+          const L = this.survivors[grp.leader];
+          c.score += Math.hypot(c.x - L.x, c.y - L.y) < 60 ? 0.15 : -0.5;
+        }
+      }
+    }
+    if (s.ambition?.kind === 'gearUp') for (const c of cands) if (c.kind === 'loot') c.score += 0.2;
     cands.push(mk('wander', s.x, s.y, 'Looking around', 0.1));
 
     let best = cands[0];
@@ -665,7 +768,8 @@ export class Sim {
       best.x = p.x;
       best.y = p.y;
     }
-    this.setGoal(s, best.kind, best.x, best.y, best.label, best.score, best.target);
+    const stake = best.kind === 'overwatch' ? this.rng.range(120000, 260000) : best.kind === 'ambush' ? this.rng.range(100000, 220000) : best.kind === 'holdout' ? this.rng.range(90000, 200000) : 0;
+    this.setGoal(s, best.kind, best.x, best.y, best.label, best.score, best.target, stake ? this.now + stake : undefined);
     this.narrateGoal(s, best);
   }
 
@@ -705,6 +809,14 @@ export class Sim {
         if ((s.aware[o.id] ?? 0) < 0.5 && d > 40) { this.think(s, 'Lost sight of them.'); s.goal = null; return; }
         if (d < 15) { this.startConvo(s, o); return; }
         if (Math.hypot(g.x - o.x, g.y - o.y) > 12) { g.x = o.x; g.y = o.y; s.needPath = true; }
+        break;
+      }
+      case 'holdup': {
+        if (!o || !o.alive || o.convo) { s.goal = null; return; }
+        const d = Math.hypot(o.x - s.x, o.y - s.y);
+        if ((s.aware[o.id] ?? 0) < 0.4 && d > 30) { this.think(s, 'Lost them.'); s.goal = null; return; }
+        if (d < 13) { this.startHoldup(s, o); return; }
+        if (Math.hypot(g.x - o.x, g.y - o.y) > 8) { g.x = o.x; g.y = o.y; s.needPath = true; }
         break;
       }
       case 'follow': {
@@ -860,6 +972,9 @@ export class Sim {
       if (i === cur) return;
       let v = { town: 1.25, village: 1, industrial: 0.9, military: 0.4 + ambition * (T.bravery + T.greed), farm: 0.65, hunting: 0.75 }[st.kind];
       if (s.archetype === 'Woodsman' && st.kind === 'hunting') v *= 2.2;
+      if (s.ambition?.kind === 'military' && s.ambition.target === i && this.gearScore(s) >= 3) v *= 3;
+      if (s.ambition?.kind === 'woodsman' && st.kind === 'hunting') v *= 1.6;
+      if (s.ambition?.kind === 'settle' && (st.kind === 'town' || st.kind === 'military')) v *= 0.4;
       // Needs come first: hungry or thirsty people head for houses and water pumps
       const need = Math.max(clamp((50 - s.water) / 50, 0, 1) * (this.count(s, 'drink') ? 0.3 : 1), clamp((45 - s.food) / 45, 0, 1) * (this.count(s, 'food') ? 0.3 : 1));
       if (need > 0) v *= st.kind === 'town' || st.kind === 'village' ? 1 + need * 2 : 1 - need * 0.8;
@@ -959,6 +1074,25 @@ export class Sim {
     else if (g.kind === 'approach') pace = Math.hypot(g.x - s.x, g.y - s.y) < 60 ? 'walk' : 'jog';
     else if (g.kind === 'avoid') pace = T.caution > 0.7 ? 'sprint' : 'jog';
     else if (g.kind === 'loot' && inTown && T.caution > 0.6 && Math.hypot(g.x - s.x, g.y - s.y) < 50) pace = 'walk';
+    else if (g.kind === 'holdup') {
+      const o = this.survivors[g.target!];
+      const dd = Math.hypot(g.x - s.x, g.y - s.y);
+      pace = dd > 70 ? 'jog' : (o && (o.aware[s.id] ?? 0) < 1) ? 'crouch' : 'walk';
+    } else if (g.kind === 'escort') {
+      const L = this.survivors[g.target!];
+      const dd = Math.hypot(L.x - s.x, L.y - s.y);
+      pace = dd > 35 ? 'jog' : L.pace === 'still' ? 'walk' : L.pace === 'sprint' ? 'sprint' : L.pace;
+    } else if ((g.kind === 'ambush' || g.kind === 'overwatch') && Math.hypot(g.x - s.x, g.y - s.y) < 90) pace = 'walk';
+    if (g.arrived && (g.kind === 'overwatch' || g.kind === 'ambush' || g.kind === 'holdout')) {
+      s.pace = g.kind === 'overwatch' ? 'crouch' : 'still';
+      s.light = false;
+      const h = g.kind === 'holdout' ? null : this.hotspots[g.target!];
+      if (h && this.rng.chance(0.01)) s.heading = Math.atan2(h.y - s.y, h.x - s.x) + this.rng.range(-0.6, 0.6);
+      return;
+    }
+    // a leader waits for stragglers
+    const grp = this.groupOf(s);
+    if (grp && grp.leader === s.id && pace === 'jog' && this.mates(s).some((m) => Math.hypot(m.x - s.x, m.y - s.y) > 70)) pace = 'walk';
     if (s.energy < 15 && pace === 'jog') pace = 'walk';
     s.pace = pace;
     s.light = dark > 0.6 && pace !== 'crouch' && pace !== 'still' && this.has(s, (id) => !!ITEM_BY_ID[id]?.light)
@@ -1049,8 +1183,31 @@ export class Sim {
         this.think(s, 'Nothing here… or they\'re hiding.');
         s.goal = null;
         return;
+      case 'overwatch':
+      case 'ambush':
+      case 'holdout': {
+        if (!g.arrived) {
+          g.arrived = true;
+          s.path = [];
+          const h = g.kind === 'holdout' ? null : this.hotspots[g.target!];
+          if (h) s.heading = Math.atan2(h.y - s.y, h.x - s.x);
+          this.think(s, g.kind === 'holdout' ? 'Home, for now. Keep quiet.' : thought(this.rng, g.kind));
+          if (g.kind === 'overwatch') this.addLog('event', [s.id], `${s.first} settles in on high ground above ${h?.name}, watching.`);
+          if (g.kind === 'ambush' && this.lastStake.get(s.id) !== g.target) this.addLog('event', [s.id], `${s.first} takes up a hidden position overlooking ${h?.name}.`);
+          this.lastStake.set(s.id, g.target!);
+        }
+        return;
+      }
+      case 'escort':
+        s.path = [];
+        return;
+      case 'hunt':
+        this.think(s, `No sign of ${this.survivors[g.target!]?.first}. They were here, though.`);
+        s.goal = null;
+        return;
       case 'approach':
       case 'follow':
+      case 'holdup':
         return;
       default:
         s.goal = null;
@@ -1082,6 +1239,7 @@ export class Sim {
       s.goal = null;
     } else if (label === 'Sleeping') {
       s.goal = null;
+      this.onWake(s);
     }
   }
 
@@ -1261,6 +1419,33 @@ export class Sim {
       }
       if (this.dark > 0.6 && rng.chance(0.5)) lines.push({ who: a.id, text: line(rng, 'night') });
       else if (this.weather.rain > 0.5 && rng.chance(0.5)) lines.push({ who: b.id, text: line(rng, 'rain') });
+      // teaming up
+      const groupScore = (x: Survivor, y: Survivor) => {
+        const mx = this.personMem(x, y);
+        const loner = x.archetype === 'Hermit' || x.archetype === 'Paranoid' ? 0.45 : 0;
+        const size = (this.groupOf(x)?.members.length ?? 1) + (this.groupOf(y)?.members.length ?? 1);
+        return x.traits.sociability * 0.6 + (x.ambition?.kind === 'company' ? 0.45 : 0) + mx.trust * 0.7 + x.fear * 0.25
+          + (x.morale < 0.35 ? 0.15 : 0) - loner - (size > 4 ? 2 : 0) + rng.range(0, 0.3);
+      };
+      const already = a.group && a.group === b.group;
+      if (!already && groupScore(a, b) > 0.78) {
+        lines.push({ who: a.id, text: line(rng, 'propose') });
+        if (groupScore(b, a) > 0.62) {
+          lines.push({ who: b.id, text: line(rng, 'accept'), fx: () => { ma.trust = clamp(ma.trust + 0.2, -1, 1); mb.trust = clamp(mb.trust + 0.2, -1, 1); } });
+          lines.push({
+            who: a.id, text: line(rng, 'follow_me'),
+            fx: () => {
+              ma.met++; mb.met++;
+              ma.lastEncounterReal = mb.lastEncounterReal = this.now;
+              this.formGroup(a, b);
+            },
+          });
+          const c0: Convo = { id: this.nextConvo++, a: a.id, b: b.id, lines, i: 0, nextAt: this.now };
+          this.beginConvo(c0, a, b);
+          return;
+        }
+        lines.push({ who: b.id, text: line(rng, 'decline') });
+      }
       const warm = (x: Survivor, y: Survivor) => this.personMem(x, y).trust > -0.1 && x.traits.sociability > 0.3;
       lines.push({ who: a.id, text: line(rng, warm(a, b) ? 'farewell_warm' : 'farewell_cold') });
       lines.push({
@@ -1277,6 +1462,10 @@ export class Sim {
     }
 
     const c: Convo = { id: this.nextConvo++, a: a.id, b: b.id, lines, i: 0, nextAt: this.now };
+    this.beginConvo(c, a, b);
+  }
+
+  private beginConvo(c: Convo, a: Survivor, b: Survivor) {
     this.convos.set(c.id, c);
     a.convo = b.convo = c.id;
     a.goal = { kind: 'talk', x: a.x, y: a.y, label: `Talking with ${this.callName(a, b)}`, score: 2, target: b.id, since: this.gameTime };
@@ -1327,6 +1516,371 @@ export class Sim {
     if (s.goal?.kind === 'talk') s.goal = null;
   }
 
+  // ================================================================ Phase 2: the brain
+
+  private hasWeapon(s: Survivor) {
+    return s.inv.some((i) => ITEM_BY_ID[i.id]?.cat === 'weapon');
+  }
+
+  private hasPack(s: Survivor) {
+    return s.inv.some((i) => ITEM_BY_ID[i.id]?.cat === 'backpack');
+  }
+
+  groupOf(s: Survivor): Group | null {
+    return s.group ? this.groups.get(s.group) ?? null : null;
+  }
+
+  private mates(s: Survivor): Survivor[] {
+    const g = this.groupOf(s);
+    return g ? g.members.filter((id) => id !== s.id).map((id) => this.survivors[id]).filter((m) => m?.alive) : [];
+  }
+
+  /** Long-term aim: what this person is trying to achieve over the next hours. */
+  private updateAmbition(s: Survivor) {
+    const T = s.traits;
+    const weapon = this.hasWeapon(s), pack = this.hasPack(s), gear = this.gearScore(s);
+    const grudge = s.grudges.find((id) => this.survivors[id]?.alive);
+    let kind: AmbitionKind;
+    if (grudge !== undefined && T.bravery > 0.5 && (weapon || T.bravery > 0.78)) kind = 'revenge';
+    else if (!pack || gear < 2.5) kind = 'gearUp';
+    else if (weapon && T.greed * (1 - T.honesty) > 0.28) kind = 'bandit';
+    else if (s.archetype === 'Woodsman') kind = 'woodsman';
+    else if (s.archetype === 'Good Samaritan') kind = 'samaritan';
+    else if (s.inv.some((i) => ['binoculars', 'mosin', 'svd', 'sks'].includes(i.id)) && T.caution > 0.45) kind = 'watcher';
+    else if (T.sociability > 0.6 && !s.group) kind = 'company';
+    else if (s.archetype === 'Hermit' || s.archetype === 'Paranoid') kind = 'settle';
+    else kind = 'military';
+    if (s.ambition?.kind === kind) return;
+
+    let target = -1, label = '';
+    const sts = this.world.settlements;
+    switch (kind) {
+      case 'revenge': target = grudge!; label = `Get even with ${this.survivors[target].first}`; break;
+      case 'gearUp': label = 'Gear up: a backpack, a weapon, supplies'; break;
+      case 'bandit': label = 'Rob other survivors'; break;
+      case 'woodsman': label = 'Live off the forest'; break;
+      case 'samaritan': label = 'Help whoever needs it'; break;
+      case 'company': label = 'Find people to trust'; break;
+      case 'watcher': {
+        const opts = this.hotspots.filter((h) => h.overwatch.length && (h.kind === 'town' || h.kind === 'water'));
+        opts.sort((a, b) => Math.hypot(a.x - s.x, a.y - s.y) - Math.hypot(b.x - s.x, b.y - s.y));
+        const h = opts[Math.min(opts.length - 1, this.rng.int(0, 2))];
+        target = h ? h.id : -1;
+        label = h ? `Keep watch over ${h.name}` : 'Keep watch from high ground';
+        break;
+      }
+      case 'settle': {
+        let best = -1, bs = -Infinity;
+        for (const key in s.mem.buildings) {
+          const b = this.world.buildings[+key];
+          if (!['house', 'woodHouse', 'huntingShack', 'shed'].includes(b.type)) continue;
+          const water = s.mem.water.map((id) => this.world.pois[id]).reduce((m, p) => Math.min(m, Math.hypot(p.x - b.x, p.y - b.y)), 5000);
+          if (water > 450) continue;
+          const st = this.nearestSettlement(b.x, b.y);
+          const score = -water * 0.01 + (st.d > st.s.r * 0.6 ? 2 : 0) + (b.type === 'huntingShack' ? 2 : 0) - Math.hypot(b.x - s.x, b.y - s.y) * 0.001;
+          if (score > bs) { bs = score; best = b.id; }
+        }
+        target = best;
+        label = best >= 0 ? `Hold out in ${aTypeLabel(this.world.buildings[best].type)} near ${this.placeName(this.world.buildings[best].x, this.world.buildings[best].y)}` : 'Find somewhere safe to hold out';
+        break;
+      }
+      default: {
+        target = sts.findIndex((q) => q.kind === 'military');
+        label = target >= 0 ? `Raid ${sts[target].name}` : 'Head north-west for better gear';
+      }
+    }
+    s.ambition = { kind, label, target, since: this.gameTime };
+    this.addLog('event', [s.id], `${s.first} has a new aim: ${label.charAt(0).toLowerCase() + label.slice(1)}.`);
+    this.think(s, ({
+      revenge: `I know what ${this.survivors[target]?.first ?? 'they'} did. They're going to pay.`,
+      gearUp: 'First things first. A bag, a weapon, food.',
+      bandit: 'Why scavenge when others do it for you?',
+      woodsman: 'The forest provides. Stay away from the towns.',
+      samaritan: 'Someone out there needs help. Might as well be me.',
+      company: 'Nobody survives alone for long.',
+      watcher: 'High ground. Patience. See them before they see me.',
+      settle: 'Find a hole, stock it, and stay put.',
+      military: 'Time to go where the real gear is.',
+    } as Record<AmbitionKind, string>)[kind]);
+  }
+
+  /** The plan as steps, for the UI. */
+  ambitionSteps(s: Survivor): { text: string; done: boolean }[] {
+    const a = s.ambition;
+    if (!a) return [];
+    const weapon = this.hasWeapon(s), pack = this.hasPack(s);
+    const fed = this.count(s, 'food') >= 2 && this.count(s, 'drink') >= 1;
+    const g = s.goal;
+    switch (a.kind) {
+      case 'gearUp': return [{ text: 'Find a backpack', done: pack }, { text: 'Find a weapon', done: weapon }, { text: 'Stock up on food and water', done: fed }];
+      case 'military': {
+        const st = this.world.settlements[a.target];
+        const there = st && Math.hypot(st.x - s.x, st.y - s.y) < st.r;
+        return [{ text: 'Gear up first', done: this.gearScore(s) >= 3 }, { text: `Get to ${st?.name ?? 'the base'}`, done: there }, { text: 'Search the barracks and tents', done: false }];
+      }
+      case 'bandit': return [{ text: 'Get a gun', done: weapon }, { text: 'Find a spot overlooking a water pump', done: g?.kind === 'ambush' && !!g.arrived }, { text: 'Wait for someone to come for water', done: false }];
+      case 'watcher': {
+        const h = this.hotspots[a.target];
+        return [{ text: `Find high ground over ${h?.name ?? 'a town'}`, done: g?.kind === 'overwatch' && !!g.arrived }, { text: 'Watch, and stay unseen', done: false }];
+      }
+      case 'revenge': {
+        const t = this.survivors[a.target];
+        const m = s.mem.people[a.target];
+        return [{ text: weapon ? 'Armed' : 'Get a weapon', done: weapon }, { text: `Track down ${t?.first}`, done: (s.aware[a.target] ?? 0) >= 1 }, { text: 'Make them pay', done: false }].concat(
+          m ? [{ text: `Last seen near ${this.placeName(m.lastX, m.lastY)}`, done: false }] : []);
+      }
+      case 'company': return [{ text: 'Find someone trustworthy', done: !!s.group }, { text: 'Stick together', done: false }];
+      case 'woodsman': return [{ text: 'Head into the forest', done: this.world.ground[tileIndexAt(s.x, s.y)] === Ground.Forest }, { text: 'Use the hunting camps', done: false }];
+      case 'settle': {
+        const b = this.world.buildings[a.target];
+        return [{ text: b ? `Get to the ${typeLabel(b.type)}` : 'Find a quiet house near water', done: !!b && Math.hypot(b.x - s.x, b.y - s.y) < 20 }, { text: 'Stock it and hold out', done: false }];
+      }
+      case 'samaritan': return [{ text: 'Carry spare water', done: this.count(s, 'drink') >= 2 }, { text: 'Help anyone in need', done: false }];
+    }
+    return [];
+  }
+
+  /** Extra goal candidates driven by the long-term aim and by groups. */
+  private ambitionCandidates(s: Survivor, needy: boolean, mk: (kind: GoalKind, x: number, y: number, label: string, score: number, target?: number) => Goal): Goal[] {
+    const out: Goal[] = [];
+    const a = s.ambition;
+    const T = s.traits;
+    // group: followers stay with their leader
+    const grp = this.groupOf(s);
+    if (grp && grp.leader !== s.id) {
+      const L = this.survivors[grp.leader];
+      if (L?.alive) {
+        const d = Math.hypot(L.x - s.x, L.y - s.y);
+        if (d > 900) { this.leaveGroup(s, `lost track of ${L.first}`); }
+        else {
+          const off = ((grp.members.indexOf(s.id) % 3) - 1) * 5;
+          const ex = L.x - Math.cos(L.heading) * 6 + Math.cos(L.heading + Math.PI / 2) * off, ey = L.y - Math.sin(L.heading) * 6 + Math.sin(L.heading + Math.PI / 2) * off;
+          const g = s.goal;
+          if (g?.kind === 'escort' && Math.hypot(g.x - ex, g.y - ey) > 10) { g.x = ex; g.y = ey; s.needPath = true; }
+          out.push(mk('escort', ex, ey, `Sticking with ${L.first}`, d > 30 ? 1.05 : 0.62, L.id));
+        }
+      }
+    }
+    if (!a || needy) return out;
+    if (a.kind === 'bandit' && this.hasWeapon(s) && this.dark < 0.8) {
+      const opts = this.hotspots.filter((h) => h.ambush.length && !this.inAvoid(s, h.x, h.y) && Math.hypot(h.x - s.x, h.y - s.y) < 1200);
+      if (opts.length) {
+        const h = opts[Math.floor(this.rng.next() * opts.length)];
+        const sp = h.ambush[0];
+        out.push(mk('ambush', sp.x, sp.y, `Lying in wait near ${h.name}`, 0.78 + T.greed * 0.2, h.id));
+      }
+    }
+    if (a.kind === 'watcher' && a.target >= 0 && this.dark < 0.85) {
+      const h = this.hotspots[a.target];
+      const sp = h?.overwatch[this.rng.int(0, h.overwatch.length - 1)];
+      if (sp) out.push(mk('overwatch', sp.x, sp.y, `Keeping watch over ${h.name}`, 0.8, h.id));
+    }
+    if (a.kind === 'revenge') {
+      const m = s.mem.people[a.target];
+      if (m && this.gameTime - m.lastT < 3600 * 20) out.push(mk('hunt', m.lastX, m.lastY, `Hunting for ${this.survivors[a.target].first}`, 0.85 + T.bravery * 0.2, a.target));
+    }
+    if (a.kind === 'settle' && a.target >= 0) {
+      const b = this.world.buildings[a.target];
+      if (Math.hypot(b.x - s.x, b.y - s.y) < 2000) out.push(mk('holdout', b.x, b.y, `Holding out in the ${typeLabel(b.type)}`, 0.72, b.id));
+    }
+    return out;
+  }
+
+  /** Group members look after each other: share water and food. */
+  private groupCare(s: Survivor) {
+    for (const m of this.mates(s)) {
+      if (Math.hypot(m.x - s.x, m.y - s.y) > 25 || m.convo || s.convo) continue;
+      for (const [need, cat] of [[m.water < 30, 'drink'], [m.food < 25, 'food']] as [boolean, string][]) {
+        if (!need || this.count(m, cat) > 0 || this.count(s, cat) < 1) continue;
+        if (s.traits.generosity < 0.2 && this.count(s, cat) < 2) continue;
+        const it = s.inv.find((i) => ITEM_BY_ID[i.id]?.cat === cat && !(ITEM_BY_ID[i.id]?.refillWater && i.cond <= 0));
+        if (!it) continue;
+        s.inv.splice(s.inv.indexOf(it), 1);
+        m.inv.push(it);
+        this.speak(s, line(this.rng, 'share'));
+        this.personMem(m, s).trust = clamp(this.personMem(m, s).trust + 0.15, -1, 1);
+        m.morale = clamp(m.morale + 0.1, 0, 1);
+        this.addLog('event', [s.id, m.id], `${s.first} shares ${itemName(it.id)} with ${m.first}.`);
+        return;
+      }
+    }
+  }
+
+  private formGroup(a: Survivor, b: Survivor) {
+    let g = this.groupOf(a) ?? this.groupOf(b);
+    if (!g) {
+      g = { id: this.nextGroup++, members: [], leader: -1, since: this.gameTime };
+      this.groups.set(g.id, g);
+    }
+    for (const x of [a, b]) {
+      if (x.group && x.group !== g.id) this.leaveGroup(x, 'joined another group', true);
+      if (!g.members.includes(x.id)) g.members.push(x.id);
+      x.group = g.id;
+    }
+    // the bravest, best-equipped member leads
+    g.leader = g.members.reduce((best, id) => {
+      const x = this.survivors[id], y = this.survivors[best];
+      return x.traits.bravery + this.gearScore(x) * 0.1 > y.traits.bravery + this.gearScore(y) * 0.1 ? id : best;
+    }, g.members[0]);
+    for (const id of g.members) this.survivors[id].morale = clamp(this.survivors[id].morale + 0.15, 0, 1);
+    const names = g.members.map((id) => this.survivors[id].first);
+    this.addLog('event', g.members.slice(), `${names.join(' and ')} decide to stick together (${this.survivors[g.leader].first} leads).`);
+  }
+
+  leaveGroup(s: Survivor, why: string, silent = false) {
+    const g = this.groupOf(s);
+    s.group = 0;
+    if (!g) return;
+    g.members = g.members.filter((id) => id !== s.id);
+    if (!silent) this.addLog('event', [s.id, ...g.members], `${s.first} leaves the group (${why}).`);
+    if (g.members.length <= 1) {
+      for (const id of g.members) this.survivors[id].group = 0;
+      this.groups.delete(g.id);
+      return;
+    }
+    if (g.leader === s.id) {
+      g.leader = g.members[0];
+      this.think(this.survivors[g.leader], 'Looks like I\'m in charge now.');
+    }
+  }
+
+  /** A greedy, dishonest member may rob a sleeping companion and vanish. */
+  private maybeBetray(s: Survivor): boolean {
+    const T = s.traits;
+    if (!s.group || T.honesty > 0.4 || T.greed < 0.55 || !this.rng.chance(0.025)) return false;
+    const victim = this.mates(s).find((m) => m.busyLabel === 'Sleeping' && this.now < m.busyUntil && Math.hypot(m.x - s.x, m.y - s.y) < 30
+      && this.gearScore(m) > this.gearScore(s) + 1);
+    if (!victim) return false;
+    const pile = [...victim.inv];
+    const taken = this.takeItems(s, pile).slice(0, 4);
+    victim.inv = victim.inv.filter((it) => !s.inv.includes(it));
+    if (!taken.length) return false;
+    victim.betrayedBy = s.id;
+    this.leaveGroup(s, 'slipped away in the night', true);
+    const ang = this.rng.range(0, Math.PI * 2);
+    const p = this.landNear(s.x + Math.cos(ang) * 450, s.y + Math.sin(ang) * 450);
+    this.setGoal(s, 'avoid', p.x, p.y, 'Slipping away', 1.5, victim.id);
+    this.think(s, `Sorry, ${victim.first}. It's every man for himself out here.`);
+    this.personMem(s, victim).trust = -0.5;
+    this.addLog('event', [s.id, victim.id], `${s.first} quietly robs a sleeping ${victim.first} (${taken.map(itemName).join(', ')}) and slips away.`);
+    return true;
+  }
+
+  private onWake(s: Survivor) {
+    if (s.betrayedBy < 0) return;
+    const t = this.survivors[s.betrayedBy];
+    s.betrayedBy = -1;
+    const m = this.personMem(s, t);
+    m.trust = -1;
+    m.note = 'robbed me while I slept';
+    if (!s.grudges.includes(t.id)) s.grudges.push(t.id);
+    s.fear = clamp(s.fear + 0.2, 0, 1);
+    s.morale = clamp(s.morale - 0.3, 0, 1);
+    if (s.group) this.leaveGroup(s, 'the group fell apart', true);
+    this.think(s, thought(this.rng, 'betrayed'));
+    this.addLog('event', [s.id, t.id], `${s.first} wakes to find their pack lighter and ${t.first} gone.`);
+    s.nextAmbitionCheck = 0;
+  }
+
+  /** Armed hold-up: the robber demands the victim's gear; the victim complies, runs or stands their ground. */
+  private startHoldup(a: Survivor, b: Survivor) {
+    if (a.convo || b.convo || !b.alive) return;
+    const rng = this.rng;
+    const lines: ConvoLine[] = [];
+    const revenge = a.ambition?.kind === 'revenge' && a.ambition.target === b.id;
+    lines.push({ who: a.id, text: revenge ? line(rng, 'holdup_revenge', 'hostile', { name: b.first }) : line(rng, 'holdup') });
+    b.aware[a.id] = 1;
+    const mb = this.personMem(b, a), ma = this.personMem(a, b);
+    const helpers = this.mates(b).filter((m) => Math.hypot(m.x - b.x, m.y - b.y) < 45 && this.hasWeapon(m)).length;
+    const where = this.placeName(a.x, a.y);
+    const hurt = () => {
+      mb.trust = -1;
+      mb.note = revenge ? 'got their revenge on me' : 'held me up';
+      if (!b.grudges.includes(a.id)) b.grudges.push(a.id);
+      b.fear = clamp(b.fear + 0.35, 0, 1);
+      b.morale = clamp(b.morale - 0.25, 0, 1);
+      b.mem.avoid.push({ x: b.x, y: b.y, r: 160, until: this.gameTime + 3600 * 8, why: `${a.first} robbed me here` });
+      b.nextAmbitionCheck = 0;
+    };
+    if (this.hasWeapon(b) || helpers > 0) {
+      lines.push({ who: b.id, text: line(rng, 'standoff') });
+      lines.push({
+        who: a.id, text: line(rng, 'backoff'),
+        fx: () => {
+          ma.trust = -0.8; mb.trust = -1;
+          if (!b.grudges.includes(a.id) && b.traits.bravery > 0.5) b.grudges.push(a.id);
+          this.addLog('event', [a.id, b.id], `Tense standoff near ${where}: ${a.first} tried to hold up ${b.first}${helpers ? ' and their group' : ''}, then backed off.`);
+          this.endConvo(a);
+          const ang = Math.atan2(a.y - b.y, a.x - b.x);
+          const p = this.landNear(a.x + Math.cos(ang) * 220, a.y + Math.sin(ang) * 220);
+          this.setGoal(a, 'avoid', p.x, p.y, `Backing away from ${this.callName(a, b)}`, 1.4, b.id);
+          b.fear = clamp(b.fear + 0.2, 0, 1);
+        },
+      });
+    } else {
+      const TB = b.traits;
+      const run = TB.bravery * 0.6 + (1 - TB.caution) * 0.3 + rng.range(0, 0.45) - b.fear * 0.3 - (b.health < 40 ? 0.3 : 0);
+      const comply = TB.caution * 0.55 + b.fear * 0.5 + rng.range(0, 0.35);
+      if (run > comply) {
+        lines.push({
+          who: b.id, text: line(rng, 'flee'),
+          fx: () => {
+            hurt();
+            this.endConvo(b);
+            const ang = Math.atan2(b.y - a.y, b.x - a.x) + rng.range(-0.5, 0.5);
+            const p = this.landNear(b.x + Math.cos(ang) * 320, b.y + Math.sin(ang) * 320);
+            this.setGoal(b, 'avoid', p.x, p.y, `Running from ${this.callName(b, a)}`, 1.8, a.id);
+            b.pace = 'sprint';
+            this.speak(a, line(rng, 'chase'), true);
+            this.addLog('event', [a.id, b.id], `${a.first} tried to hold up ${b.first} near ${where}, but ${b.first} ran for it.`);
+          },
+        });
+      } else {
+        lines.push({ who: b.id, text: line(rng, 'comply'), fx: () => { b.fear = clamp(b.fear + 0.2, 0, 1); } });
+        lines.push({ who: a.id, text: line(rng, 'demand') });
+        lines.push({
+          who: b.id, text: 'Here… take it.',
+          fx: () => {
+            const pile = [...b.inv].sort((x, y) => (ITEM_BY_ID[y.id]?.rarity ?? 0) - (ITEM_BY_ID[x.id]?.rarity ?? 0));
+            const taken = this.takeItems(a, pile).slice(0, 5);
+            b.inv = b.inv.filter((it) => !a.inv.includes(it));
+            hurt();
+            a.morale = clamp(a.morale + 0.1, 0, 1);
+            ma.note = 'robbed them';
+            this.addLog('event', [a.id, b.id], taken.length
+              ? `${a.first} held up ${b.first} at gunpoint near ${where} and took ${taken.map(itemName).join(', ')}.`
+              : `${a.first} held up ${b.first} near ${where}, but they had nothing worth taking.`);
+          },
+        });
+        lines.push({
+          who: a.id, text: line(rng, 'dismiss'),
+          fx: () => {
+            this.endConvo(a);
+            const ang = Math.atan2(b.y - a.y, b.x - a.x);
+            const p = this.landNear(b.x + Math.cos(ang) * 250, b.y + Math.sin(ang) * 250);
+            this.setGoal(b, 'avoid', p.x, p.y, `Getting away from ${this.callName(b, a)}`, 1.6, a.id);
+            this.think(b, thought(rng, 'robbed'));
+            if (revenge) {
+              const i = a.grudges.indexOf(b.id);
+              if (i >= 0) a.grudges.splice(i, 1);
+              this.think(a, 'Now we\'re even.');
+              a.nextAmbitionCheck = 0;
+            }
+          },
+        });
+      }
+    }
+    const c: Convo = { id: this.nextConvo++, a: a.id, b: b.id, lines, i: 0, nextAt: this.now };
+    this.convos.set(c.id, c);
+    a.convo = b.convo = c.id;
+    a.goal = { kind: 'talk', x: a.x, y: a.y, label: `Holding up ${this.callName(a, b)}`, score: 2, target: b.id, since: this.gameTime };
+    b.goal = { kind: 'talk', x: b.x, y: b.y, label: `Held up by ${this.callName(b, a)}`, score: 2, target: a.id, since: this.gameTime };
+    a.path = [];
+    b.path = [];
+    b.busyUntil = 0;
+    b.busyLabel = '';
+  }
+
   // ---------------------------------------------------------------- save / load
 
   serialize() {
@@ -1340,6 +1894,8 @@ export class Sim {
       buildings: this.world.buildings.map((b) => [b.loot, b.lastSearched, b.doorOpen, b.zone, b.tier, b.lootSpawnedAt]),
       log: this.log.slice(-600),
       nextBody: this.nextBody,
+      groups: [...this.groups.values()],
+      nextGroup: this.nextGroup,
       savedAt: Date.now(),
     };
   }
@@ -1360,6 +1916,12 @@ export class Sim {
     });
     this.log = data.log;
     this.nextBody = data.nextBody;
+    this.groups = new Map((data.groups ?? []).map((g) => [g.id, g]));
+    this.nextGroup = data.nextGroup ?? 1;
+    for (const s of this.survivors) {
+      s.fear ??= 0.25; s.morale ??= 0.5; s.ambition ??= null; s.group ??= 0; s.grudges ??= []; s.betrayedBy ??= -1; s.nextAmbitionCheck = 0;
+      if (s.group && !this.groups.has(s.group)) s.group = 0;
+    }
   }
 }
 
