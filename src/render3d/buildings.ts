@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 import { mulberry32 } from '../rng';
-import { Building, WorldData } from '../world/types';
+import { Building, Prop, WorldData } from '../world/types';
 import {
   corrugatedRoof, flatRoof, houseWall, metalWall, panelWall, tileRoof, woodWall,
 } from './textures';
@@ -67,6 +67,7 @@ export function buildBuildings(w: WorldData, heightAt: (x: number, z: number) =>
   const rnd = mulberry32(w.seed + 4242);
 
   for (const b of w.buildings) addBuilding(b, bufs, heightAt, rnd);
+  for (const p of w.props) addProp(p, bufs, heightAt, rnd);
   // fences
   const fenceC = C('#3c3e38');
   for (const f of w.fences) {
@@ -286,4 +287,120 @@ function onion(buf: Buf, c: V3, r: number, col: THREE.Color) {
     buf.tri(a, b, d, [0, 0], [1, 0], [0, 1], col, out);
   }
   buf.tri([c[0] - 0.3, c[1] + 2.2 * r, c[2]], [c[0] + 0.3, c[1] + 2.2 * r, c[2]], [c[0], c[1] + 3.2 * r, c[2]], [0, 0], [1, 0], [0, 1], col, [0, 0, 1]);
+}
+
+
+// ---------------------------------------------------------------- props
+
+const CONT = ['#8a3b2c', '#2f5a7a', '#3e6a44', '#7a7c78', '#b0702a', '#6a3a5a', '#9a8a3a', '#43555e'].map(C);
+const CARS = ['#c9bfa4', '#5a6e8a', '#8a3a30', '#4e6a4a', '#d0cfc8', '#7a6a3a', '#3e4a5a', '#9a8a6a'].map(C);
+
+/** Cylinder: vertical when axis is null, otherwise lying along local u. */
+function cylinder(buf: Buf, P: PFn, cu: number, cv: number, y0: number, r: number, len: number, col: THREE.Color, lying: boolean, segs = 10, caps = true) {
+  const pt = (a: number, t: number): V3 => lying
+    ? P(cu + (t - 0.5) * len, cv + Math.cos(a) * r, y0 + r + Math.sin(a) * r)
+    : P(cu + Math.cos(a) * r, cv + Math.sin(a) * r, y0 + t * len);
+  const ctr = lying ? P(cu, cv, y0 + r) : P(cu, cv, y0 + len / 2);
+  for (let k = 0; k < segs; k++) {
+    const a0 = (k / segs) * Math.PI * 2, a1 = ((k + 1) / segs) * Math.PI * 2;
+    const p00 = pt(a0, 0), p10 = pt(a1, 0), p11 = pt(a1, 1), p01 = pt(a0, 1);
+    const m = pt((a0 + a1) / 2, 0.5);
+    const out: V3 = [m[0] - ctr[0], m[1] - ctr[1], m[2] - ctr[2]];
+    const u0 = (a0 * r) / 2, u1 = (a1 * r) / 2;
+    buf.quad(p00, p10, p11, p01, [u0, 0], [u1, 0], [u1, len / 2], [u0, len / 2], col, out);
+    if (caps) {
+      for (const t of [0, 1]) {
+        const c = lying ? P(cu + (t - 0.5) * len, cv, y0 + r) : P(cu, cv, y0 + t * len);
+        const a = pt(a0, t), b = pt(a1, t);
+        const n: V3 = lying ? (() => { const q = P(cu + (t - 0.5) * len * 2, cv, y0 + r); return [q[0] - ctr[0], q[1] - ctr[1], q[2] - ctr[2]] as V3; })() : [0, t ? 1 : -1, 0];
+        buf.tri(c, a, b, [0, 0], [1, 0], [0, 1], col.clone().multiplyScalar(0.9), n);
+      }
+    }
+  }
+}
+
+function addProp(p: Prop, bufs: Record<MatKey, Buf>, heightAt: (x: number, z: number) => number, rnd: () => number) {
+  const c = Math.cos(p.rot), s = Math.sin(p.rot);
+  const P: PFn = (u, v, y) => [p.x + u * c - v * s, y, p.y + u * s + v * c];
+  const g = heightAt(p.x, p.y) - 0.1;
+  const st = p.style;
+  const rust = C('#6e4a32');
+  switch (p.kind) {
+    case 'container': {
+      const col = CONT[st % CONT.length];
+      const stack = st % 4 === 0 ? 2 : 1;
+      for (let k = 0; k < stack; k++) box(bufs.metal, P, k * 0.3, 0, 3.05, 1.22, g + k * 2.6, g + (k + 1) * 2.6, k ? CONT[(st + 3) % CONT.length] : col, [2, 2]);
+      break;
+    }
+    case 'tank': {
+      const r = 4 + (st % 3);
+      cylinder(bufs.metal, P, 0, 0, g, r, 6 + (st % 2) * 2, C(st % 2 ? '#c8c6be' : '#9aa0a0'), false, 16);
+      break;
+    }
+    case 'crates':
+      for (let k = 0; k < 3 + (st % 3); k++) {
+        const u = (rnd() - 0.5) * 2.5, v = (rnd() - 0.5) * 2.5, h = k > 3 ? 1.1 : 0;
+        box(bufs.wood, P, u, v, 0.55, 0.55, g + h, g + h + 1.1, C(st % 2 ? '#8a7350' : '#5d6040'), [1.1, 1.1]);
+      }
+      break;
+    case 'pallets':
+      for (let k = 0; k < 2 + (st % 3); k++) box(bufs.wood, P, (k % 2) * 1.4, 0, 0.6, 0.5, g + 0, g + 0.15 * (k + 1) * 2, C('#9a8460'), [1.2, 1.2]);
+      break;
+    case 'wreckCar': {
+      const col = CARS[st % CARS.length].clone().lerp(rust, 0.25);
+      box(bufs.metal, P, 0, 0, 2.1, 0.85, g + 0.15, g + 0.95, col, [4, 4]);
+      box(bufs.metal, P, -0.2, 0, 1.0, 0.75, g + 0.95, g + 1.45, col.clone().multiplyScalar(0.85), [4, 4]);
+      for (const [u, v] of [[-1.3, -0.8], [1.3, -0.8], [-1.3, 0.8], [1.3, 0.8]]) if (rnd() < 0.7) box(bufs.misc, P, u, v, 0.32, 0.1, g, g + 0.55, C('#1e1e1c'));
+      break;
+    }
+    case 'wreckTruck': {
+      const col = C(['#4e5a3a', '#3e5266', '#6a5a3c', '#5a5e58'][st % 4]).lerp(rust, 0.2);
+      box(bufs.metal, P, 2.6, 0, 1.1, 1.2, g + 0.5, g + 2.7, col, [2, 2]);
+      box(bufs.metal, P, -1.2, 0, 2.6, 1.25, g + 0.6, g + (st % 2 ? 3.0 : 1.6), col.clone().multiplyScalar(0.85), [2, 2]);
+      for (const u of [-2.6, -0.4, 2.6]) for (const v of [-1.15, 1.15]) box(bufs.misc, P, u, v, 0.5, 0.18, g, g + 1.0, C('#1e1e1c'));
+      break;
+    }
+    case 'sandbags':
+      box(bufs.misc, P, 0, 0, 2.2 + (st % 3), 0.45, g, g + 1.1, C('#9a8a64'));
+      if (st % 2) box(bufs.misc, P, -2.2 - (st % 3), 1.2, 0.45, 1.6, g, g + 1.1, C('#93835e'));
+      break;
+    case 'barrels':
+      for (let k = 0; k < 3 + (st % 4); k++) {
+        const col = C(['#2f4e7a', '#7a3a2a', '#3e5a3a', '#5a5a52'][(st + k) % 4]).lerp(rust, 0.3);
+        cylinder(bufs.metal, P, (k % 3) * 0.7 - 0.7, Math.floor(k / 3) * 0.7, g, 0.3, 0.9, col, false, 8);
+      }
+      break;
+    case 'blocks':
+      for (let k = 0; k < 2 + (st % 4); k++) box(bufs.panel, P, (k % 3) * 2.2 - 2.2, Math.floor(k / 3) * 1.2, 1, 0.5, g, g + 1, C('#a8a49a'), [3.2, 2.8]);
+      break;
+    case 'pipes':
+      for (let k = 0; k < 4; k++) cylinder(bufs.metal, P, 0, (k % 3) * 0.9 - 0.9, g + Math.floor(k / 3) * 0.75, 0.4, 9, C('#7a5038').lerp(C('#8a8a84'), (st % 3) / 3), true, 8);
+      break;
+    case 'wagon': {
+      const tanker = st % 3 === 0;
+      const col = C(['#6a3a2a', '#3e5652', '#5a4a3a', '#4a4e52', '#7a5a3a'][st % 5]).lerp(rust, 0.15);
+      box(bufs.misc, P, 0, 0, 6.8, 1.3, g + 0.4, g + 1.2, C('#2a2a28'));
+      if (tanker) cylinder(bufs.metal, P, 0, 0, g + 1.2, 1.45, 12, C('#3a3a38'), true, 12);
+      else box(bufs.metal, P, 0, 0, 7.0, 1.5, g + 1.2, g + 4.1, col, [2, 2]);
+      break;
+    }
+    case 'hay':
+      for (let k = 0; k < 1 + (st % 3); k++) cylinder(bufs.misc, P, k * 1.8, (st % 2) * 1.2 * k, g, 0.75, 1.3, C('#b4a46a').multiplyScalar(0.9 + rnd() * 0.2), true, 10);
+      break;
+    case 'tractor': {
+      const col = C(['#8a3a2a', '#3e5a7a', '#5a6a3a', '#9a7a3a'][st % 4]).lerp(rust, 0.3);
+      box(bufs.metal, P, 0.4, 0, 1.3, 0.6, g + 0.8, g + 1.7, col, [2, 2]);
+      box(bufs.metal, P, -0.9, 0, 0.7, 0.75, g + 1.0, g + 2.7, col.clone().multiplyScalar(0.9), [2, 2]);
+      cylinder(bufs.misc, P, -1.0, 0, g, 0.85, 2.0, C('#1e1e1c'), true, 10, false);
+      box(bufs.misc, P, 1.4, 0, 0.4, 0.9, g, g + 0.8, C('#1e1e1c'));
+      break;
+    }
+    case 'crane': {
+      const col = C('#b08a3a').lerp(rust, 0.35);
+      for (const u of [-10, 10]) for (const v of [-1.5, 1.5]) box(bufs.misc, P, u, v, 0.35, 0.35, g, g + 12, col);
+      box(bufs.metal, P, 0, 0, 12, 1.9, g + 12, g + 13.4, col, [2, 2]);
+      box(bufs.metal, P, 3, 0, 1.2, 1.4, g + 10.6, g + 12, C('#6a6a62'), [2, 2]);
+      break;
+    }
+  }
 }

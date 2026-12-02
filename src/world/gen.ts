@@ -2,12 +2,12 @@
 // Order: height -> rivers & lakes -> settlement sites -> ground & vegetation -> roads ->
 // streets & buildings -> fields & tree lines -> points of interest -> loot zones.
 
-import { MAP_TILES, NAV_CELL, NAV_GRID, TILE, ZONE_CELL, ZONE_GRID } from '../config';
+import { MAP_METERS, MAP_TILES, NAV_CELL, NAV_GRID, TILE, ZONE_CELL, ZONE_GRID } from '../config';
 import { Noise2D, Rng, clamp, hash2, lerp, smoothstep } from '../rng';
 import { zoneIndex } from '../loot/zones';
 import { GridAStar } from './path';
 import {
-  Building, BuildingType, Field, Ground, GroundPatch, Poi, Road, RoofKind, Settlement, SettlementKind, Tree, WorldData,
+  Building, BuildingType, Field, Ground, GroundPatch, Poi, Prop, PropKind, Road, RoofKind, Settlement, SettlementKind, Tree, WorldData,
 } from './types';
 
 const N = MAP_TILES;
@@ -26,7 +26,7 @@ export const BUILDING_SPEC: Record<BuildingType, { w: number; d: number; h: numb
   tent: { w: 8, d: 5, h: 2.6, roof: 'tent' }, watchtower: { w: 3, d: 3, h: 7, roof: 'shed' },
   hq: { w: 28, d: 16, h: 7, roof: 'flat' }, huntingStand: { w: 2, d: 2, h: 4, roof: 'shed' },
   huntingShack: { w: 5, d: 6, h: 2.8, roof: 'gable' }, fuelStation: { w: 10, d: 8, h: 3.5, roof: 'flat' },
-  cowshed: { w: 60, d: 12, h: 5, roof: 'gable' },
+  cowshed: { w: 60, d: 12, h: 5, roof: 'gable' }, station: { w: 28, d: 11, h: 6.5, roof: 'gable' },
 };
 
 interface SiteDef { name: string; kind: SettlementKind; fx: number; fy: number; r: number }
@@ -104,6 +104,7 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     // densify & smooth
     let pts = path.map((i) => ({ x: (i % CW) * coarse + coarse / 2, y: Math.floor(i / CW) * coarse + coarse / 2 }));
     pts = chaikin(chaikin(pts));
+    pts = chaikin(meander(pts, w1 * 3 + 6, 26, nM, sx * 0.01 + sy * 0.003, 2, (x, y) => inb(Math.round(x), Math.round(y))));
     let wl = orig[I(clamp(Math.round(pts[0].x), 0, N - 1), clamp(Math.round(pts[0].y), 0, N - 1))];
     const total = pts.length;
     for (let k = 0; k < total - 1; k++) {
@@ -298,6 +299,8 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     let pts = p.filter((_, k) => k % 3 === 0 || k === p.length - 1)
       .map((i) => ({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE, y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE }));
     pts = chaikin(chaikin(pts));
+    const okLand = (x: number, y: number) => { const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE); return inb(tx, ty) && ground[I(tx, ty)] !== Ground.Sea && ground[I(tx, ty)] !== Ground.Lake && slopeAt(tx, ty) < 0.4; };
+    pts = chaikin(meander(pts, kind === 'main' ? 16 : 10, kind === 'main' ? 150 : 90, nS, a.x * 0.001 + b.y * 0.0007, 6, okLand));
     roads.push({ kind, pts });
     markRoad(pts, kind === 'main' ? 1.0 : 0.6);
   };
@@ -338,12 +341,68 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     buildRoad(h, best, 'dirt');
   }
 
+  // ---------- 5b. Railway ----------
+  onProgress?.('Laying the railway…');
+  const rails: WorldData['rails'] = [];
+  {
+    const railCost = (x: number, y: number) => {
+      const i = navTile(x, y);
+      if (ground[i] === Ground.Sea || ground[i] === Ground.Lake) return Infinity;
+      let c = 1 + slopeAt(x * NAV_CELL, y * NAV_CELL) * 90;
+      if (ground[i] === Ground.River) c += 25;
+      else if (ground[i] === Ground.Rock) c += 80;
+      if (road[i]) c += 4;
+      return c;
+    };
+    const find = (kind: SettlementKind, name?: string) => settlements.find((s) => s.kind === kind && (!name || s.name === name));
+    const ind = find('industrial'), town = find('town'), kb = find('village', 'Krasny Bor');
+    const way: { x: number; y: number }[] = [{ x: MAP_METERS - 6, y: MAP_METERS * 0.7 }];
+    if (ind) way.push({ x: ind.x + 40, y: ind.y - 30 });
+    if (town) way.push({ x: town.x + 30, y: town.y - town.r * 0.9 });
+    if (kb) way.push({ x: kb.x + 20, y: kb.y + kb.r * 0.95 });
+    way.push({ x: 6, y: MAP_METERS * 0.44 });
+    let cells: number[] = [];
+    for (let k = 0; k < way.length - 1; k++) {
+      const a = way[k], b = way[k + 1];
+      const p = nav.find(
+        clamp(Math.floor(a.x / TILE / NAV_CELL), 0, NAV_GRID - 1), clamp(Math.floor(a.y / TILE / NAV_CELL), 0, NAV_GRID - 1),
+        clamp(Math.floor(b.x / TILE / NAV_CELL), 0, NAV_GRID - 1), clamp(Math.floor(b.y / TILE / NAV_CELL), 0, NAV_GRID - 1), railCost, 250000, 1,
+      );
+      if (p) cells = cells.concat(k ? p.slice(1) : p);
+    }
+    if (cells.length > 10) {
+      let pts = cells.filter((_, k) => k % 5 === 0 || k === cells.length - 1)
+        .map((i) => ({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE, y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE }));
+      for (let k = 0; k < 4; k++) pts = chaikin(pts);
+      pts = resample(pts, 8);
+      // graded track bed: cuttings and embankments
+      const hs = pts.map((p) => Math.max(height[I(clamp(Math.floor(p.x / TILE), 0, N - 1), clamp(Math.floor(p.y / TILE), 0, N - 1))], 1));
+      const sm = hs.map((_, k) => { let a = 0, n = 0; for (let j = -14; j <= 14; j++) { const v = hs[clamp(k + j, 0, hs.length - 1)]; a += v; n++; } return a / n; });
+      pts.forEach((p, k) => {
+        const cx = p.x / TILE, cy = p.y / TILE;
+        for (let oy = -4; oy <= 4; oy++) for (let ox = -4; ox <= 4; ox++) {
+          const x = Math.floor(cx) + ox, y = Math.floor(cy) + oy;
+          if (!inb(x, y)) continue;
+          const i = I(x, y);
+          if (isWaterTile(i)) continue;
+          const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          const f = 1 - smoothstep(1.2, 4, d);
+          height[i] = lerp(height[i], sm[k], f);
+          if (d < 1.1) { road[i] = 3; tree[i] = Tree.None; }
+          else if (d < 2.6) tree[i] = Tree.None;
+        }
+      });
+      rails.push({ pts });
+    }
+  }
+
   // ---------- 6. Organic streets, buildings & compounds ----------
   onProgress?.('Building villages…');
   const buildings: Building[] = [];
   const pois: Poi[] = [];
   const fences: WorldData['fences'] = [];
   const patches: GroundPatch[] = [];
+  const props: Prop[] = [];
   const isBlockedGround = (i: number) => ground[i] === Ground.Sea || ground[i] === Ground.River || ground[i] === Ground.Lake || ground[i] === Ground.Rock;
 
   /** Visit tiles covered by a rotated rectangle (centre cx,cy metres; w along rot, d across). */
@@ -571,61 +630,135 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     }
   };
 
+  const addProp = (kind: PropKind, x: number, y: number, rot: number) => {
+    const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+    if (!inb(tx, ty)) return false;
+    const i = I(tx, ty);
+    if (bmap[i] || road[i] || isBlockedGround(i)) return false;
+    if (props.some((p) => Math.abs(p.x - x) < 5 && Math.abs(p.y - y) < 5)) return false;
+    props.push({ kind, x, y, rot, style: rng.int(0, 7) });
+    tree[i] = Tree.None;
+    return true;
+  };
+
+  /** Compounds are split into walled-off lots by internal roads (BSP), each with its own buildings and clutter. */
   const compound = (s: Settlement, si: number) => {
-    // align with the road passing through
     let ang = rng.range(0, Math.PI);
     let bd = Infinity;
     for (const r of roads) for (let k = 0; k < r.pts.length - 1; k++) {
       const d = Math.hypot(r.pts[k].x - s.x, r.pts[k].y - s.y);
       if (d < bd) { bd = d; ang = Math.atan2(r.pts[k + 1].y - r.pts[k].y, r.pts[k + 1].x - r.pts[k].x); }
     }
-    const W = s.kind === 'military' ? 330 : s.kind === 'industrial' ? 260 : 190;
-    const H = s.kind === 'military' ? 280 : s.kind === 'industrial' ? 190 : 140;
+    const W = s.kind === 'military' ? 400 : s.kind === 'industrial' ? 330 : 230;
+    const H = s.kind === 'military' ? 320 : s.kind === 'industrial' ? 250 : 170;
     const c = Math.cos(ang), sn = Math.sin(ang);
     const toWorld = (u: number, v: number) => ({ x: s.x + u * c - v * sn, y: s.y + u * sn + v * c });
-    const gKind = s.kind === 'farm' ? Ground.Yard : Ground.Concrete;
-    patches.push({ kind: s.kind === 'farm' ? 'yard' : 'concrete', x: s.x, y: s.y, w: W, d: H, rot: ang });
-    rectTiles(s.x, s.y, W, H, ang, 0, (x, y) => {
-      if (!inb(x, y)) return;
-      const i = I(x, y);
-      if (isBlockedGround(i)) return;
-      tree[i] = Tree.None;
-      ground[i] = gKind;
-    });
-    const rows: { types: BuildingType[]; rot: number }[] = [];
-    if (s.kind === 'military') {
-      rows.push({ types: ['barracks', 'barracks', 'barracks', 'barracks'], rot: 0 });
-      rows.push({ types: ['hq', 'garageRow', 'garageRow'], rot: 0 });
-      rows.push({ types: ['tent', 'tent', 'tent', 'tent', 'tent', 'tent', 'tent', 'tent'], rot: Math.PI / 2 });
-      rows.push({ types: ['barracks', 'barracks', 'warehouse'], rot: 0 });
-      rows.push({ types: ['tent', 'tent', 'tent', 'tent', 'tent', 'tent'], rot: 0 });
-    } else if (s.kind === 'industrial') {
-      rows.push({ types: ['warehouse', 'warehouse', 'garageRow', 'shed'], rot: 0 });
-      rows.push({ types: ['factory', 'warehouse', 'shed'], rot: 0 });
-      rows.push({ types: ['garageRow', 'garageRow', 'warehouse', 'garage', 'garage'], rot: 0 });
-      rows.push({ types: ['warehouse', 'shed', 'shed', 'tractorShed'], rot: 0 });
-    } else {
-      rows.push({ types: ['cowshed', 'silo', 'silo'], rot: 0 });
-      rows.push({ types: ['cowshed', 'tractorShed'], rot: 0 });
-      rows.push({ types: ['barn', 'cowshed', 'shed'], rot: 0 });
-      rows.push({ types: ['woodHouse', 'woodHouse', 'shed', 'tractorShed'], rot: 0 });
+
+    const lots: { u0: number; v0: number; u1: number; v1: number }[] = [];
+    const inner: [number, number, number, number][] = [];
+    const split = (u0: number, v0: number, u1: number, v1: number, depth: number) => {
+      const w = u1 - u0, h = v1 - v0;
+      if ((w < 85 && h < 85) || depth > 5 || (depth >= 2 && w < 130 && h < 130 && rng.chance(0.25))) { lots.push({ u0, v0, u1, v1 }); return; }
+      const gap = 10;
+      if (w >= h) {
+        const m = u0 + w * rng.range(0.36, 0.64);
+        inner.push([m, v0, m, v1]);
+        split(u0, v0, m - gap / 2, v1, depth + 1);
+        split(m + gap / 2, v0, u1, v1, depth + 1);
+      } else {
+        const m = v0 + h * rng.range(0.36, 0.64);
+        inner.push([u0, m, u1, m]);
+        split(u0, v0, u1, m - gap / 2, depth + 1);
+        split(u0, m + gap / 2, u1, v1, depth + 1);
+      }
+    };
+    split(-W / 2, -H / 2, W / 2, H / 2, 0);
+    // internal roads (slightly wobbly, they are old concrete slab roads)
+    for (const [u0, v0, u1, v1] of inner) {
+      const pts: { x: number; y: number }[] = [];
+      const len = Math.hypot(u1 - u0, v1 - v0);
+      const n = Math.ceil(len / 8);
+      for (let k = 0; k <= n; k++) {
+        const p = toWorld(lerp(u0, u1, k / n), lerp(v0, v1, k / n));
+        const tx = Math.floor(p.x / TILE), ty = Math.floor(p.y / TILE);
+        if (!inb(tx, ty) || isBlockedGround(I(tx, ty))) { if (pts.length > 3) break; pts.length = 0; continue; }
+        pts.push(p);
+      }
+      if (pts.length > 3) { roads.push({ kind: 'street', pts }); markRoad(pts, 0.6); }
     }
-    const rowGap = H / (rows.length + 0.6);
-    rows.forEach((row, ri) => {
-      const v = -H / 2 + rowGap * (ri + 0.8);
-      let u = -W / 2 + rng.range(10, 24);
-      for (const t of row.types) {
+
+    type Lot = { b: BuildingType[]; props: PropKind[]; n: [number, number]; surface?: GroundPatch['kind'] };
+    const lotTypes: Lot[] = s.kind === 'military' ? [
+      { b: ['barracks', 'barracks'], props: ['sandbags', 'crates', 'barrels'], n: [2, 5] },
+      { b: ['hq'], props: ['sandbags', 'blocks', 'crates'], n: [3, 6] },
+      { b: ['garageRow', 'garageRow'], props: ['wreckTruck', 'wreckTruck', 'barrels', 'crates'], n: [3, 7] },
+      { b: ['tent', 'tent', 'tent', 'tent', 'tent'], props: ['crates', 'sandbags', 'barrels'], n: [2, 5] },
+      { b: ['warehouse'], props: ['container', 'container', 'crates', 'pallets'], n: [3, 7] },
+      { b: ['barracks', 'tent', 'tent'], props: ['sandbags', 'crates'], n: [2, 4] },
+      { b: [], props: ['wreckTruck', 'wreckTruck', 'wreckTruck', 'barrels', 'container'], n: [5, 9] },
+      { b: [], props: [], n: [0, 0], surface: 'helipad' },
+    ] : s.kind === 'industrial' ? [
+      { b: ['factory'], props: ['pipes', 'barrels', 'pallets', 'crates'], n: [3, 7] },
+      { b: ['warehouse', 'shed'], props: ['container', 'pallets', 'crates', 'wreckTruck'], n: [3, 7] },
+      { b: ['warehouse'], props: ['container', 'container', 'pallets'], n: [3, 8] },
+      { b: ['garageRow', 'garage', 'garage'], props: ['wreckCar', 'wreckCar', 'barrels', 'blocks'], n: [3, 6] },
+      { b: ['tractorShed', 'shed'], props: ['pipes', 'blocks', 'barrels'], n: [3, 6] },
+      { b: [], props: ['tank', 'tank', 'tank', 'pipes', 'barrels'], n: [4, 7] },
+      { b: [], props: ['container', 'container', 'container', 'container', 'crane'], n: [7, 12] },
+      { b: ['factory', 'shed'], props: ['pipes', 'blocks', 'wreckTruck'], n: [2, 5] },
+    ] : [
+      { b: ['cowshed'], props: ['hay', 'pallets', 'barrels'], n: [2, 5] },
+      { b: ['cowshed', 'silo', 'silo'], props: ['hay', 'tractor'], n: [2, 4] },
+      { b: ['barn', 'shed'], props: ['hay', 'hay', 'tractor', 'wreckCar'], n: [3, 6] },
+      { b: ['tractorShed'], props: ['tractor', 'tractor', 'barrels', 'wreckTruck'], n: [3, 6] },
+      { b: ['woodHouse', 'shed', 'shed'], props: ['pallets', 'barrels', 'wreckCar'], n: [2, 4] },
+      { b: [], props: ['hay', 'hay', 'hay', 'hay', 'tractor'], n: [6, 11], surface: 'dirt' },
+    ];
+    const gKind = s.kind === 'farm' ? Ground.Yard : Ground.Concrete;
+    lots.forEach((L, li) => {
+      const cu = (L.u0 + L.u1) / 2, cv = (L.v0 + L.v1) / 2;
+      const lw = L.u1 - L.u0 - 3, lh = L.v1 - L.v0 - 3;
+      const lot = li < lotTypes.length ? lotTypes[li] : rng.pick(lotTypes.filter((l) => !l.surface));
+      const centre = toWorld(cu, cv);
+      const tx = Math.floor(centre.x / TILE), ty = Math.floor(centre.y / TILE);
+      if (!inb(tx, ty) || isBlockedGround(I(tx, ty))) return;
+      const overgrown = rng.chance(0.18);
+      const surface: GroundPatch['kind'] = lot.surface ?? (s.kind === 'farm' ? 'yard' : rng.chance(0.75) ? 'concrete' : 'dirt');
+      patches.push({ kind: surface === 'helipad' ? 'concrete' : surface, x: centre.x, y: centre.y, w: lw, d: lh, rot: ang });
+      if (surface === 'helipad') patches.push({ kind: 'helipad', x: centre.x, y: centre.y, w: 22, d: 22, rot: ang });
+      rectTiles(centre.x, centre.y, lw, lh, ang, 0, (x, y) => {
+        if (!inb(x, y)) return;
+        const i = I(x, y);
+        if (isBlockedGround(i)) return;
+        ground[i] = gKind;
+        tree[i] = overgrown && hash2(x, y, 31) < 0.12 ? (hash2(x, y, 32) < 0.5 ? Tree.Bush : Tree.Birch) : Tree.None;
+      });
+      const reps = Math.max(1, Math.round((lw * lh) / 4200));
+      const blist: BuildingType[] = [];
+      for (let r2 = 0; r2 < reps; r2++) blist.push(...lot.b);
+      for (const t of blist) {
         const sp = BUILDING_SPEC[t];
-        const along = row.rot ? sp.d : sp.w;
-        u += along / 2;
-        if (u > W / 2 - 8) break;
-        const p = toWorld(u, v + rng.range(-3, 3));
-        placeR(t, p.x, p.y, ang + row.rot, si, { pad: 2, jitter: 0.04 });
-        u += along / 2 + rng.range(8, 20);
+        for (let k = 0; k < 14; k++) {
+          const turn = rng.chance(0.5) ? Math.PI / 2 : 0;
+          const ew = turn ? sp.d : sp.w, eh = turn ? sp.w : sp.d;
+          if (ew > lw - 4 || eh > lh - 4) { if (k > 6) break; continue; }
+          const u = cu + rng.range(-(lw - ew) / 2 + 2, (lw - ew) / 2 - 2);
+          const v = cv + rng.range(-(lh - eh) / 2 + 2, (lh - eh) / 2 - 2);
+          const p = toWorld(u, v);
+          if (placeR(t, p.x, p.y, ang + turn + rng.range(-0.02, 0.02), si, { pad: 3, jitter: 0.06 })) break;
+        }
+      }
+      const np = Math.round(rng.int(lot.n[0], lot.n[1]) * Math.max(1, (lw * lh) / 4500));
+      for (let k = 0, tries = 0; k < np && tries < np * 6; tries++) {
+        const kind = rng.pick(lot.props);
+        const p = toWorld(cu + rng.range(-lw / 2 + 3, lw / 2 - 3), cv + rng.range(-lh / 2 + 3, lh / 2 - 3));
+        const turn = rng.chance(0.6) ? (rng.chance(0.5) ? Math.PI / 2 : 0) : rng.range(0, Math.PI);
+        if (addProp(kind, p.x, p.y, ang + turn)) k++;
       }
     });
+
     if (s.kind === 'military') {
-      // fence with gaps where roads pass, watchtowers at the corners
+      // fence with gaps where roads pass, watchtowers along it
       const corners = [toWorld(-W / 2, -H / 2), toWorld(W / 2, -H / 2), toWorld(W / 2, H / 2), toWorld(-W / 2, H / 2)];
       for (let k = 0; k < 4; k++) {
         const a = corners[k], b = corners[(k + 1) % 4];
@@ -642,8 +775,13 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
             start = null;
           }
         }
-        const inset = toWorld((k === 0 || k === 3 ? -1 : 1) * (W / 2 - 4), (k < 2 ? -1 : 1) * (H / 2 - 4));
-        placeR('watchtower', inset.x, inset.y, ang, si, { pad: 0.5, jitter: 0 });
+        const towers = Math.max(2, Math.round(len / 110));
+        for (let j = 0; j < towers; j++) {
+          const t = (j + 0.5) / towers;
+          const ux = lerp(a.x, b.x, t), uy = lerp(a.y, b.y, t);
+          const inx = s.x - ux, iny = s.y - uy, il = Math.hypot(inx, iny) || 1;
+          placeR('watchtower', ux + (inx / il) * 5, uy + (iny / il) * 5, ang, si, { pad: 0.5, jitter: 0 });
+        }
       }
       const pp = toWorld(rng.range(-40, 40), rng.range(-30, 30));
       addPoi('waterPump', pp.x, pp.y);
@@ -652,8 +790,44 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
       const pp = toWorld(W / 2 - 15, H / 2 - 15);
       addPoi('well', pp.x, pp.y);
     }
+    if (s.kind === 'industrial') {
+      const pp = toWorld(rng.range(-60, 60), rng.range(-40, 40));
+      addPoi('waterPump', pp.x, pp.y);
+    }
   };
 
+  // Railway station beside the town, freight wagons in the industrial zone
+  for (const r of rails) {
+    const town = settlements.find((q) => q.kind === 'town');
+    if (town) {
+      let bi = -1, bd2 = Infinity;
+      r.pts.forEach((p, k) => { const d = Math.hypot(p.x - town.x, p.y - town.y); if (d < bd2) { bd2 = d; bi = k; } });
+      if (bi > 2 && bi < r.pts.length - 3) {
+        const p = r.pts[bi], q = r.pts[bi + 1];
+        const ang = Math.atan2(q.y - p.y, q.x - p.x);
+        const side = ((town.x - p.x) * -Math.sin(ang) + (town.y - p.y) * Math.cos(ang)) > 0 ? 1 : -1;
+        const nx = -Math.sin(ang) * side, ny = Math.cos(ang) * side;
+        patches.push({ kind: 'platform', x: p.x + nx * 5.5, y: p.y + ny * 5.5, w: 70, d: 4.5, rot: ang });
+        for (let k = 0; k < 6; k++) {
+          if (placeR('station', p.x + nx * (14 + k * 2), p.y + ny * (14 + k * 2), ang, settlements.indexOf(town), { groundKind: Ground.Yard })) break;
+        }
+      }
+    }
+    const ind = settlements.find((q) => q.kind === 'industrial');
+    let wag = 0;
+    r.pts.forEach((p, k) => {
+      if (wag >= 6 || k >= r.pts.length - 1) return;
+      const nearInd = ind && Math.hypot(p.x - ind.x, p.y - ind.y) < ind.r * 1.3;
+      if ((nearInd && k % 2 === 0) || rng.chance(0.004)) {
+        const q = r.pts[k + 1];
+        const tx = Math.floor(p.x / TILE), ty = Math.floor(p.y / TILE);
+        if (inb(tx, ty) && !isWaterTile(I(tx, ty)) && !props.some((o) => Math.hypot(o.x - p.x, o.y - p.y) < 15)) {
+          props.push({ kind: 'wagon', x: p.x, y: p.y, rot: Math.atan2(q.y - p.y, q.x - p.x), style: rng.int(0, 7) });
+          wag++;
+        }
+      }
+    });
+  }
   settlements.forEach((s, si) => {
     if (s.kind === 'hunting') {
       const cx = s.x, cy = s.y;
@@ -669,6 +843,23 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     if (s.kind === 'town' || s.kind === 'village') lineSettlement(s, si);
     else compound(s, si);
   });
+
+  // abandoned cars along roads and in towns
+  for (let k = 0, tries = 0; k < 45 && tries < 3000; tries++) {
+    const r = rng.pick(roads);
+    if (r.kind === 'dirt' && rng.chance(0.7)) continue;
+    const i0 = rng.int(0, r.pts.length - 2);
+    const p = r.pts[i0], q = r.pts[i0 + 1];
+    const ang = Math.atan2(q.y - p.y, q.x - p.x);
+    const side = rng.chance(0.5) ? 1 : -1;
+    const off = (r.kind === 'main' ? 4.5 : 3.5) * side;
+    const x = p.x - Math.sin(ang) * off, y = p.y + Math.cos(ang) * off;
+    const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+    if (!inb(tx, ty) || bmap[I(tx, ty)] || isBlockedGround(I(tx, ty))) continue;
+    if (props.some((o) => Math.hypot(o.x - x, o.y - y) < 30)) continue;
+    props.push({ kind: rng.chance(0.8) ? 'wreckCar' : 'wreckTruck', x, y, rot: ang + rng.range(-0.4, 0.4) + (rng.chance(0.3) ? Math.PI : 0), style: rng.int(0, 7) });
+    k++;
+  }
 
   // Fuel stations beside main roads, between settlements
   const mainRoads = roads.filter((r) => r.kind === 'main' && r.pts.length > 10);
@@ -796,6 +987,7 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     let pts = p.filter((_, k) => k % 2 === 0 || k === p.length - 1)
       .map((i) => ({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE + rng.range(-2, 2), y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE + rng.range(-2, 2) }));
     pts = chaikin(chaikin(pts));
+    pts = chaikin(meander(pts, 7, 60, nS, from.x * 0.002 + to.y * 0.001, 5, (x, y) => { const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE); return inb(tx, ty) && !isWaterTile(I(tx, ty)); }));
     roads.push({ kind: 'dirt', pts });
     markRoad(pts, 0.4);
   };
@@ -840,7 +1032,7 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
 
   return {
     seed, height, ground, tree, road, bmap, zones, zonesDefault: zones.slice(), buildings, pois, settlements, roads, fences,
-    fieldMap, fields, patches,
+    fieldMap, fields, patches, props, rails,
   };
 }
 
@@ -881,6 +1073,44 @@ export function defaultZoneGrid(
     if (b.type === 'fuelStation') paint(cx, cy, 40, 'industrial');
   }
   return zones;
+}
+
+function resample(pts: { x: number; y: number }[], step: number) {
+  const out = [pts[0]];
+  let carry = 0;
+  for (let k = 0; k < pts.length - 1; k++) {
+    const a = pts[k], b = pts[k + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    let t = step - carry;
+    while (t <= len) { out.push({ x: a.x + (b.x - a.x) * (t / len), y: a.y + (b.y - a.y) * (t / len) }); t += step; }
+    carry = len - (t - step);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Push a path sideways with smooth noise so it wanders like a real river or country road. */
+function meander(
+  pts: { x: number; y: number }[], amp: number, wavelength: number, nz: Noise2D, off: number, step: number,
+  ok: (x: number, y: number) => boolean,
+) {
+  if (pts.length < 3) return pts;
+  const res = resample(pts, step);
+  let total = 0;
+  for (let k = 1; k < res.length; k++) total += Math.hypot(res[k].x - res[k - 1].x, res[k].y - res[k - 1].y);
+  const out: { x: number; y: number }[] = [];
+  let dist = 0;
+  for (let k = 0; k < res.length; k++) {
+    if (k) dist += Math.hypot(res[k].x - res[k - 1].x, res[k].y - res[k - 1].y);
+    const a = res[Math.max(0, k - 2)], b = res[Math.min(res.length - 1, k + 2)];
+    const tl = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const nx = -(b.y - a.y) / tl, ny = (b.x - a.x) / tl;
+    const taper = smoothstep(0, wavelength * 0.8, dist) * smoothstep(0, wavelength * 0.8, total - dist);
+    const o = (nz.noise(dist / wavelength + off, off * 1.7) * 1.3 + nz.noise(dist / (wavelength * 0.37) + off * 3, off) * 0.35) * amp * taper;
+    const x = res[k].x + nx * o, y = res[k].y + ny * o;
+    out.push(ok(x, y) ? { x, y } : res[k]);
+  }
+  return out;
 }
 
 function chaikin(pts: { x: number; y: number }[]) {

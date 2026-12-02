@@ -61,7 +61,7 @@ interface Convo {
 const TYPE_VALUE: Record<string, number> = {
   house: 1.1, woodHouse: 1, apartment: 1.6, shop: 1.4, police: 2.4, clinic: 2.2, church: 0.7,
   shed: 0.6, barn: 0.8, silo: 0.3, tractorShed: 0.8, warehouse: 1.3, factory: 1.2, garage: 0.9,
-  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1, cowshed: 0.8, garageRow: 1,
+  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1, cowshed: 0.8, garageRow: 1, station: 1.2,
 };
 
 const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
@@ -1389,7 +1389,7 @@ export function typeLabel(t: string) {
     clinic: 'clinic', church: 'church', shed: 'shed', barn: 'barn', silo: 'silo', tractorShed: 'tractor shed',
     warehouse: 'warehouse', factory: 'factory', garage: 'garage', barracks: 'barracks', tent: 'military tent',
     watchtower: 'watchtower', hq: 'headquarters', huntingStand: 'hunting stand', huntingShack: 'hunting shack',
-    fuelStation: 'fuel station', cowshed: 'cowshed', garageRow: 'row of garages',
+    fuelStation: 'fuel station', cowshed: 'cowshed', garageRow: 'row of garages', station: 'railway station',
   } as Record<string, string>)[t] ?? t;
 }
 

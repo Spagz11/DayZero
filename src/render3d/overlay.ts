@@ -9,6 +9,18 @@ interface Drop { x: number; y: number; l: number; s: number }
 export class Overlay {
   ctx: CanvasRenderingContext2D;
   private drops: Drop[] = [];
+  /** screen rectangles that select a survivor when tapped (figure, marker, name label) */
+  hits: { id: number; x0: number; y0: number; x1: number; y1: number }[] = [];
+
+  hitTest(x: number, y: number): number {
+    let best = -1, bd = Infinity;
+    for (const h of this.hits) {
+      if (x < h.x0 || x > h.x1 || y < h.y0 || y > h.y1) continue;
+      const d = Math.hypot(x - (h.x0 + h.x1) / 2, y - (h.y0 + h.y1) / 2);
+      if (d < bd) { bd = d; best = h.id; }
+    }
+    return best;
+  }
   private dpr = 1;
   private w = 0;
   private h = 0;
@@ -50,6 +62,7 @@ export class Overlay {
     }
 
     // survivors
+    this.hits = [];
     const now = sim.now;
     const far = dist >= 900;
     for (const s of sim.survivors) {
@@ -58,6 +71,11 @@ export class Overlay {
       const gy = view.groundAt(s.x, s.y);
       const p = view.project(s.x, gy + 2.1, s.y);
       if (p.behind || p.x < -150 || p.y < -150 || p.x > this.w + 150 || p.y > this.h + 60) continue;
+      {
+        const g = view.project(s.x, gy, s.y);
+        const pad = 22;
+        this.hits.push({ id: s.id, x0: Math.min(g.x, p.x) - pad, y0: Math.min(g.y, p.y) - pad, x1: Math.max(g.x, p.x) + pad, y1: Math.max(g.y, p.y) + pad });
+      }
       if (far) {
         const g = view.project(s.x, gy, s.y);
         ctx.fillStyle = sel ? '#ffd76a' : 'rgba(240,236,222,0.95)';
@@ -83,6 +101,8 @@ export class Overlay {
       ctx.strokeText(s.first, p.x, y);
       ctx.fillStyle = sel ? '#ffe08a' : '#f0ead8';
       ctx.fillText(s.first, p.x, y);
+      const nw = ctx.measureText(s.first).width;
+      this.hits.push({ id: s.id, x0: p.x - nw / 2 - 12, y0: y - 26, x1: p.x + nw / 2 + 12, y1: y + 8 });
       y -= 16;
       // newest line sits just above the name; older lines float up and fade
       for (let k = recent.length - 1; k >= 0; k--) {

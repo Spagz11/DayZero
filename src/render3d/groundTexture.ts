@@ -171,6 +171,18 @@ export function buildGroundTexture(w: WorldData, size: number) {
       ctx.strokeStyle = 'rgba(70,60,44,0.7)';
       ctx.lineWidth = 0.35;
       ctx.strokeRect(-p.w / 2, -p.d / 2, p.w, p.d);
+    } else if (p.kind === 'helipad') {
+      ctx.fillStyle = 'rgba(120,118,110,0.95)';
+      ctx.beginPath(); ctx.arc(0, 0, p.w / 2, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(220,214,190,0.8)'; ctx.lineWidth = 0.8;
+      ctx.beginPath(); ctx.arc(0, 0, p.w / 2 - 1.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(220,214,190,0.85)';
+      ctx.fillRect(-4, -5, 1.5, 10); ctx.fillRect(2.5, -5, 1.5, 10); ctx.fillRect(-4, -0.75, 8, 1.5);
+    } else if (p.kind === 'platform') {
+      ctx.fillStyle = 'rgba(150,146,136,0.95)';
+      ctx.fillRect(-p.w / 2, -p.d / 2, p.w, p.d);
+      ctx.fillStyle = 'rgba(200,180,90,0.6)';
+      ctx.fillRect(-p.w / 2, -p.d / 2, p.w, 0.4);
     } else if (p.kind === 'concrete') {
       ctx.fillStyle = 'rgba(136,134,124,0.9)';
       ctx.fillRect(-p.w / 2, -p.d / 2, p.w, p.d);
@@ -196,6 +208,10 @@ export function buildGroundTexture(w: WorldData, size: number) {
       ctx.stroke();
     }
   };
+  // railway ballast
+  ctx.strokeStyle = 'rgba(104,98,88,0.95)';
+  ctx.lineWidth = 5;
+  for (const r of w.rails) { ctx.beginPath(); r.pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.stroke(); }
   stroke('dirt', 5, 'rgba(150,136,100,0.55)');
   stroke('dirt', 3, 'rgba(158,142,104,0.85)');
   stroke('street', 6.5, 'rgba(120,114,92,0.5)');

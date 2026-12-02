@@ -123,7 +123,7 @@ async function boot() {
     if (!prev) return;
     const cur = { x: e.clientX, y: e.clientY };
     pointers.set(e.pointerId, cur);
-    if (Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 6) moved = true;
+    if (Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > 10) moved = true;
     if (pointers.size === 1) {
       if (painting()) { paintAt(cur.x, cur.y); return; }
       if (!moved) return;
@@ -153,15 +153,17 @@ async function boot() {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) two = null;
     if (!had || pointers.size > 0) return;
-    if (!moved && performance.now() - downAt.t < 400 && !adm.paintMode) {
-      // tap: select the nearest survivor on screen
-      let best = -1, bd = 34;
-      for (const s of sim.survivors) {
-        if (!s.alive) continue;
-        const p = view.project(s.x, view.groundAt(s.x, s.y) + 0.9, s.y);
-        if (p.behind) continue;
-        const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
-        if (d < bd) { bd = d; best = s.id; }
+    if (!moved && performance.now() - downAt.t < 550 && !adm.paintMode) {
+      // tap: a survivor's figure, marker or name label selects them; otherwise the nearest within reach
+      let best = overlay.hitTest(e.clientX, e.clientY), bd = 48;
+      if (best < 0) {
+        for (const s of sim.survivors) {
+          if (!s.alive) continue;
+          const p = view.project(s.x, view.groundAt(s.x, s.y) + 0.9, s.y);
+          if (p.behind) continue;
+          const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
+          if (d < bd) { bd = d; best = s.id; }
+        }
       }
       if (best >= 0) ui.select(best);
       else if (ui.mode === 'survivor') ui.close();

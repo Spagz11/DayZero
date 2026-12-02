@@ -29,7 +29,7 @@ export type BuildingType =
   | 'warehouse' | 'factory' | 'garage'
   | 'barracks' | 'tent' | 'watchtower' | 'hq'
   | 'huntingStand' | 'huntingShack'
-  | 'fuelStation' | 'cowshed' | 'garageRow';
+  | 'fuelStation' | 'cowshed' | 'garageRow' | 'station';
 
 export type RoofKind = 'gable' | 'flat' | 'shed' | 'tent' | 'dome' | 'none';
 
@@ -103,12 +103,25 @@ export interface Field {
 
 /** Rotated rectangle painted on the ground (gardens, yards, compounds). */
 export interface GroundPatch {
-  kind: 'garden' | 'concrete' | 'yard' | 'dirt';
+  kind: 'garden' | 'concrete' | 'yard' | 'dirt' | 'helipad' | 'platform';
   x: number;
   y: number;
   w: number;
   d: number;
   rot: number;
+}
+
+export type PropKind =
+  | 'container' | 'tank' | 'crates' | 'pallets' | 'wreckCar' | 'wreckTruck' | 'sandbags' | 'barrels'
+  | 'blocks' | 'pipes' | 'wagon' | 'hay' | 'tractor' | 'crane';
+
+/** Decorative scenery (no loot yet). */
+export interface Prop {
+  kind: PropKind;
+  x: number;
+  y: number;
+  rot: number;
+  style: number;
 }
 
 export interface WorldData {
@@ -129,4 +142,6 @@ export interface WorldData {
   fieldMap: Uint16Array;
   fields: Field[];
   patches: GroundPatch[];
+  props: Prop[];
+  rails: { pts: { x: number; y: number }[] }[];
 }

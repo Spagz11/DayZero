@@ -62,6 +62,7 @@ export class World3D {
     onProgress('Building towns…');
     this.scene.add(buildBuildings(sim.world, (x, z) => this.terrain.heightAt(x, z)));
     this.scene.add(this.buildRoads());
+    this.scene.add(this.buildRails());
     this.scene.add(this.buildPois());
 
     // sea: a glossy surface over the whole bay and beyond the map edge
@@ -147,6 +148,59 @@ export class World3D {
     }));
     m.receiveShadow = true;
     return m;
+  }
+
+  private buildRails() {
+    const g = new THREE.Group();
+    const lin = (hex: string) => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
+    const sleeperGeo = new THREE.BoxGeometry(0.25, 0.14, 2.6);
+    const sleepers: THREE.Matrix4[] = [];
+    for (const r of this.sim.world.rails) {
+      // resample every ~0.7 m (one sleeper each), smooth heights so bridges span rivers
+      const pts: { x: number; y: number }[] = [];
+      for (let i = 0; i < r.pts.length - 1; i++) {
+        const a = r.pts[i], b = r.pts[i + 1];
+        const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.7));
+        for (let j = 0; j < n; j++) pts.push({ x: a.x + (b.x - a.x) * (j / n), y: a.y + (b.y - a.y) * (j / n) });
+      }
+      const raw = pts.map((p) => Math.max(this.terrain.heightAt(p.x, p.y), 0.5));
+      const hs = raw.map((_, k) => { let a = 0; let n = 0; for (let j = -28; j <= 28; j += 2) { const v = raw[Math.min(raw.length - 1, Math.max(0, k + j))]; a += v; n++; } return Math.max(a / n, raw[k]); });
+      const strip = (off: number, w: number, lift: number, col: number[]) => {
+        const pos: number[] = [], cs: number[] = [], idx: number[] = [];
+        pts.forEach((p, k) => {
+          const q = pts[Math.min(pts.length - 1, k + 1)], o = pts[Math.max(0, k - 1)];
+          const tl = Math.hypot(q.x - o.x, q.y - o.y) || 1;
+          const nx = -(q.y - o.y) / tl, ny = (q.x - o.x) / tl;
+          for (const sd of [-1, 1]) {
+            pos.push(p.x + nx * (off + (sd * w) / 2), hs[k] + lift, p.y + ny * (off + (sd * w) / 2));
+            cs.push(...col);
+          }
+          if (k) { const a = (k - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+          if (lift > 0.25 && k % 1 === 0) {
+            const m = new THREE.Matrix4().makeRotationY(-Math.atan2(q.y - o.y, q.x - o.x));
+            m.setPosition(p.x, hs[k] + 0.32, p.y);
+            if (off === -0.75) sleepers.push(m);
+          }
+        });
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(cs, 3));
+        geo.setIndex(idx);
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+        mesh.receiveShadow = true;
+        g.add(mesh);
+      };
+      strip(0, 4.2, 0.22, lin('#6c665c'));
+      strip(-0.75, 0.12, 0.48, lin('#8a8680'));
+      strip(0.75, 0.12, 0.48, lin('#8a8680'));
+    }
+    const inst = new THREE.InstancedMesh(sleeperGeo, new THREE.MeshLambertMaterial({ color: 0x4a3a2c }), sleepers.length);
+    sleepers.forEach((m, i) => inst.setMatrixAt(i, m));
+    inst.instanceMatrix.needsUpdate = true;
+    inst.receiveShadow = true;
+    g.add(inst);
+    return g;
   }
 
   private buildPois() {
