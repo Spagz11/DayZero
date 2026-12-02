@@ -8,18 +8,21 @@ import { Sim } from './sim/sim';
 import { dayOf, clockString } from './sim/time';
 import { Admin } from './ui/admin';
 import { UI, esc } from './ui/ui';
-import { loadWorld, saveWorld } from './world/cache';
+import { deleteGame, loadGame, loadWorld, saveGame, saveWorld } from './world/cache';
 import { generateWorld } from './world/gen';
 
 const loadMsg = (m: string) => { document.getElementById('load-msg')!.textContent = m; };
 const nextFrame = () => new Promise((r) => setTimeout(r, 16));
 
 async function boot() {
-  let save: any = null;
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) save = JSON.parse(raw);
-  } catch { save = null; }
+  // saves live in IndexedDB; fall back to an older localStorage save if there is one
+  let save: any = await loadGame(SAVE_KEY);
+  if (!save) {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (raw) save = JSON.parse(raw);
+    } catch { save = null; }
+  }
 
   const seed: number = save?.seed ?? ((Math.random() * 1e9) | 0);
   loadMsg('Generating Kostrova Oblast…');
@@ -78,7 +81,7 @@ async function boot() {
   adm.onNewWorld = () => {
     try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
     saveDisabled = true;
-    location.reload();
+    deleteGame(SAVE_KEY).finally(() => location.reload());
   };
   const onResize = () => { view.resize(); overlay.resize(); };
   onResize();
@@ -213,9 +216,17 @@ async function boot() {
 
   // ---------------- save
   let saveDisabled = false;
+  let saveWarned = false;
+  let saving = false;
   const doSave = () => {
-    if (saveDisabled) return;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(sim.serialize())); } catch { /* storage full or blocked */ }
+    if (saveDisabled || saving) return;
+    saving = true;
+    // JSON round-trip gives a plain snapshot that IndexedDB can clone
+    saveGame(SAVE_KEY, JSON.parse(JSON.stringify(sim.serialize()))).then((ok) => {
+      saving = false;
+      if (ok) { try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ } return; }
+      if (!saveWarned) { saveWarned = true; ui.toast('<b>Couldn\'t save the world.</b> Your browser refused the storage; progress may be lost.', 8000); }
+    });
   };
   setInterval(doSave, 15000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) doSave(); });

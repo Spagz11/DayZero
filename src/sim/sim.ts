@@ -191,7 +191,7 @@ export class Sim {
         convo: 0, lives: 1, lifeStart: this.gameTime, totalTime: 0, light: false,
         nextThink: this.rng.range(0, 2000), nextPerceive: this.rng.range(0, 500), stuck: 0, lastX: 0, lastY: 0, needPath: false,
         fear: 0.25, morale: 0.55, ambition: null, group: 0, grudges: [], betrayedBy: -1, nextAmbitionCheck: this.rng.range(3000, 15000),
-        bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0, warmth: 60, wet: 0, zSeen: [],
+        bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0, warmth: 60, wet: 0, zSeen: [], replanAt: 0,
       };
       this.placeAtSpawn(s);
       // stagger starting needs so they don't all behave identically
@@ -605,7 +605,7 @@ export class Sim {
       // remember it, so routes go round it
       const known = s.zSeen.find((q) => q.id === z.id);
       if (known) { known.x = z.x; known.y = z.y; known.at = this.now; }
-      else { s.zSeen.push({ id: z.id, x: z.x, y: z.y, at: this.now }); if (s.zSeen.length > 12) s.zSeen.shift(); if (s.goal && !s.combat) s.needPath = true; }
+      else { s.zSeen.push({ id: z.id, x: z.x, y: z.y, at: this.now }); if (s.zSeen.length > 12) s.zSeen.shift(); if (s.goal && !s.combat && d < 70 && this.now - s.replanAt > 3000) { s.needPath = true; s.replanAt = this.now; } }
       // a lone infected near where I'm going: deal with it quietly, or steer clear
       const g = s.goal;
       if (!s.combat && g && (g.kind === 'loot' || g.kind === 'water') && Math.hypot(z.x - g.x, z.y - g.y) < 30) {
@@ -675,7 +675,8 @@ export class Sim {
     const m = this.personMem(s, o);
     if (this.now - m.lastEncounterReal < 60000) return;
     // already talked recently and parted on fine terms: no need to do it all again
-    if (m.met > 0 && m.trust > -0.2 && this.now - m.lastEncounterReal < 600000 && !(s.group && s.group === o.group)) { m.lastEncounterReal = this.now; return; }
+    const needy = (s.water < 25 && this.count(s, 'drink') === 0) || (s.food < 20 && this.count(s, 'food') === 0);
+    if (m.met > 0 && m.trust > -0.2 && m.trust < 0.45 && !needy && this.now - m.lastEncounterReal < 600000 && !(s.group && s.group === o.group)) { m.lastEncounterReal = this.now; return; }
     m.lastEncounterReal = this.now;
     const T = s.traits;
     const threat = this.visibleThreat(o);
@@ -2623,6 +2624,7 @@ export class Sim {
       buildings: this.world.buildings.map((b) => [b.loot, b.lastSearched, b.doorOpen, b.zone, b.tier, b.lootSpawnedAt]),
       log: this.log.slice(-600),
       nextBody: this.nextBody,
+      now: this.now,
       groups: [...this.groups.values()],
       fires: this.fires,
       crashes: this.crashes,
@@ -2639,7 +2641,8 @@ export class Sim {
       ...s, convo: 0, nextThink: 0, nextPerceive: 0, busyUntil: 0, respawnAt: 0,
       goal: s.goal?.kind === 'talk' ? null : s.goal,
     }));
-    this.now = 0;
+    // keep the simulation clock continuous so saved deadlines (goal.until, encounters) stay valid
+    this.now = data.now ?? 0;
     this.bodies = data.bodies;
     data.buildings.forEach((row, i) => {
       const b = this.world.buildings[i];
@@ -2654,7 +2657,7 @@ export class Sim {
     this.crashes = data.crashes ?? [];
     this.nextCrashAt = data.nextCrashAt ?? this.gameTime + 3600 * 2;
     for (const s of this.survivors) {
-      s.warmth ??= 60; s.wet ??= 0; s.zSeen = [];
+      s.warmth ??= 60; s.wet ??= 0; s.zSeen = []; s.replanAt = 0;
       s.bleeding ??= 0; s.infection ??= 0; s.ammo ??= {}; s.kills ??= { z: 0, s: 0 }; s.combat = null; s.lastHurtBy ??= -1; s.lastHurtAt = 0;
       if (s.goal?.kind === 'fight') s.goal = null;
       s.fear ??= 0.25; s.morale ??= 0.5; s.ambition ??= null; s.group ??= 0; s.grudges ??= []; s.betrayedBy ??= -1; s.nextAmbitionCheck = 0;

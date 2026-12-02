@@ -119,7 +119,7 @@ export class Horde {
     return {
       id: this.nextId++, x, y, heading: r.range(0, Math.PI * 2),
       state: 'idle', target: -1, tx: x, ty: y, health: 60, homeX: x, homeY: y, style, cell,
-      aware: {}, nextThink: r.range(0, 2000), attackAt: 0, stateUntil: 0, lastSeenAt: 0, deadAt: 0, near: 1e9, speed: 0,
+      aware: {}, nextThink: r.range(0, 2000), attackAt: 0, stateUntil: 0, lastSeenAt: 0, deadAt: 0, near: 0, speed: 0, // near=0 until the first think so manage() doesn't despawn it
     };
   }
 

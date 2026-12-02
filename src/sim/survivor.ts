@@ -181,6 +181,7 @@ export interface Survivor {
   wet: number; // 0..1
   /** infected seen recently (routes go round them) */
   zSeen: { id: number; x: number; y: number; at: number }[];
+  replanAt: number; // real ms of the last forced replan
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {
