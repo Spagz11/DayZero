@@ -40,7 +40,7 @@ export type LootTables = Record<ZoneId, ZoneTable>;
 
 export const DEFAULT_TABLES: LootTables = {
   residential: {
-    min: 1, max: 4,
+    min: 0, max: 2,
     items: {
       beans: 10, sardines: 8, pasta: 8, crackers: 8, apple: 6, tushonka: 3,
       water: 8, soda: 10, waterbottle: 5,
@@ -49,7 +49,7 @@ export const DEFAULT_TABLES: LootTables = {
     },
   },
   industrial: {
-    min: 1, max: 4,
+    min: 0, max: 2,
     items: {
       pipewrench: 8, ducttape: 10, sewingkit: 6, hammer: 8, pliers: 8, sparkplug: 4, jerrycan: 5,
       workjacket: 6, wellies: 3, rope: 4, flashlight: 3, battery: 4, water: 3, beans: 3, crackers: 3,
@@ -57,7 +57,7 @@ export const DEFAULT_TABLES: LootTables = {
     },
   },
   military: {
-    min: 2, max: 5,
+    min: 1, max: 3,
     items: {
       mre: 10, canteen: 8, akm: 3, sks: 4, svd: 1, mosin: 2, ammo762: 10, makarov: 3, ammo9: 6,
       helmet: 6, gorka: 6, platecarrier: 1.5, milpack: 3, compass: 4, binoculars: 3, radio: 2,
@@ -65,35 +65,35 @@ export const DEFAULT_TABLES: LootTables = {
     },
   },
   medical: {
-    min: 1, max: 4,
+    min: 0, max: 2,
     items: {
       bandage: 12, rag: 6, disinfectant: 8, antibiotics: 6, morphine: 3, saline: 4, splint: 5,
       water: 4, crackers: 3,
     },
   },
   police: {
-    min: 1, max: 4,
+    min: 0, max: 2,
     items: {
       makarov: 6, shotgun: 3, ammo9: 10, ammo12: 6, policevest: 4, handcuffs: 6, radio: 4,
       flashlight: 8, battery: 5, bandage: 4, water: 3, soda: 3,
     },
   },
   rural: {
-    min: 1, max: 3,
+    min: 0, max: 2,
     items: {
       potato: 12, apple: 8, seeds: 6, hatchet: 4, rope: 6, burlap: 8, jerrycan: 3, wellies: 5,
       raincoat: 4, matches: 5, waterbottle: 4, beans: 3, kitchenknife: 3, sparkplug: 1, pliers: 2,
     },
   },
   hunting: {
-    min: 1, max: 3,
+    min: 0, max: 2,
     items: {
       mosin: 3, ammo762: 5, shotgun: 2, ammo12: 4, huntingknife: 6, camojacket: 6, huntingpack: 3,
       binoculars: 2, compass: 3, canteen: 4, matches: 5, rope: 3, flare: 2, tushonka: 4,
     },
   },
   coastal: {
-    min: 1, max: 3,
+    min: 0, max: 2,
     items: {
       fishingrod: 6, rope: 8, raincoat: 8, sardines: 10, flare: 4, wellies: 4, water: 6, soda: 4,
       rag: 6, burlap: 4, canopener: 3, kitchenknife: 2,
@@ -118,7 +118,7 @@ export function cloneTables(t: LootTables): LootTables {
 }
 
 export function defaultAdmin(): AdminConfig {
-  return { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30, zombieMultiplier: 1 };
+  return { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 45, zombieMultiplier: 1 };
 }
 
 export function loadAdmin(): AdminConfig {
@@ -131,7 +131,7 @@ export function loadAdmin(): AdminConfig {
       tables: { ...d.tables, ...(a.tables ?? {}) },
       zoneGrid: a.zoneGrid ?? null,
       lootMultiplier: a.lootMultiplier ?? 1,
-      respawnMinutes: a.respawnMinutes ?? 30,
+      respawnMinutes: a.respawnMinutes ?? 45,
       zombieMultiplier: a.zombieMultiplier ?? 1,
     };
   } catch {

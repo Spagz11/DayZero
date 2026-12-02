@@ -51,7 +51,10 @@ export function spawnLoot(world: WorldData, b: Building, admin: AdminConfig, rng
   if (!table) return;
   const sizeMul = b.type === 'radioMast' || b.type === 'busStop' ? 0 : b.type === 'huntingStand' || b.type === 'tent' || b.type === 'watchtower' || b.type === 'castleTower' ? 0.5
     : b.type === 'apartment' || b.type === 'warehouse' || b.type === 'factory' || b.type === 'hq' || b.type === 'hangar' ? 1.6 : b.type === 'hospital' || b.type === 'ship' || b.type === 'bunker' ? 2.4 : 1;
-  const n = Math.round(rng.range(table.min, table.max + 0.99) * admin.lootMultiplier * sizeMul * (0.7 + 0.3 * b.tier));
+  // most ordinary buildings have been picked over already: many are empty
+  const fixed = FIXED_ZONE[b.type];
+  if (rng.chance(fixed ? 0.25 : 0.45)) return;
+  const n = Math.floor(rng.range(table.min, table.max + 0.99) * admin.lootMultiplier * sizeMul * (0.75 + 0.25 * b.tier));
   const entries = Object.entries(table.items)
     .filter(([id, w]) => ITEM_BY_ID[id] && w > 0)
     .map(([id, w]) => ({ v: id, w: w * Math.pow(b.tier, ITEM_BY_ID[id].rarity) }));

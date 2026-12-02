@@ -9,7 +9,7 @@ import type { Survivor } from '../sim/survivor';
 import { hourOf, moonLight } from '../sim/time';
 import { buildBuildings } from './buildings';
 import { CombatFX } from './combatfx';
-import { Figure, lookFor } from './characters';
+import { Figure, WolfFigure, lookFor } from './characters';
 import { CamRig } from './camera';
 import { Terrain } from './terrain';
 import { roadSurface } from './textures';
@@ -21,6 +21,14 @@ interface Actor {
   fig: Figure;
   phase: number;
   invKey?: string;
+  yaw?: number;
+}
+
+function turnToward(cur: number, target: number, maxStep: number) {
+  let d = target - cur;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return cur + Math.max(-maxStep, Math.min(maxStep, d));
 }
 
 export class World3D {
@@ -279,6 +287,7 @@ export class World3D {
   }
 
   private zFigures: { fig: Figure; phase: number }[] = [];
+  private wolfFigs: { fig: WolfFigure; phase: number; yaw: number }[] = [];
 
   /** Sun / moon, sky colour, fog and exposure from the clock and the weather. */
   private updateLighting(dt: number) {
@@ -391,7 +400,9 @@ export class World3D {
       if (!s.alive || !close) { if (s.light) lit.push(s); continue; }
       const y = this.terrain.heightAt(s.x, s.y);
       r.position.set(s.x, y, s.y);
-      r.rotation.y = -s.heading;
+      // turn smoothly towards the direction of travel instead of snapping
+      a.yaw = turnToward(a.yaw ?? s.heading, s.heading, dt * 8 * Math.max(1, sim.speed));
+      r.rotation.y = -a.yaw;
       const crouch = s.pace === 'crouch' || s.goal?.kind === 'hide' || (!!s.goal?.arrived && (s.goal.kind === 'overwatch' || s.goal.kind === 'ambush'));
       const sleeping = s.busyLabel === 'Sleeping' && sim.now < s.busyUntil;
       const fighting = s.goal?.kind === 'fight' && s.pace === 'still';
@@ -400,12 +411,31 @@ export class World3D {
       const invKey = s.inv.length + ':' + (s.inv[s.inv.length - 1]?.id ?? '');
       if (a.invKey !== invKey) { a.invKey = invKey; a.fig.dress(lookFor(s.id, s.inv)); }
       a.fig.pose({ gait, phase: a.phase, crouch, aim: fighting, sleep: sleeping, zombie: false, dead: false });
-      if (sleeping) r.rotation.y = -s.heading;
       if (s.light) lit.push(s);
     }
     // the infected nearest the camera get full animated figures; the rest stay simple
+    // wolves always get full figures when on screen
+    const wolves = near ? sim.horde.zombies.filter((z) => z.kind === 'wolf' && (z.state !== 'dead' || sim.now - z.deadAt < 90000)
+      && Math.hypot(z.x - this.rig.target.x, z.y - this.rig.target.z) < this.rig.dist * 1.6 + 80).slice(0, 20) : [];
+    while (this.wolfFigs.length < wolves.length) {
+      const fig = new WolfFigure();
+      fig.root.scale.setScalar(1.1);
+      this.scene.add(fig.root);
+      this.wolfFigs.push({ fig, phase: this.wolfFigs.length, yaw: 0 });
+    }
+    this.wolfFigs.forEach((wf, k) => {
+      const z = wolves[k];
+      wf.fig.root.visible = !!z;
+      if (!z) return;
+      const dead = z.state === 'dead';
+      wf.phase += dt * Math.max(z.speed, 0.3) * 2.6 * sim.speed;
+      wf.yaw = turnToward(wf.yaw, z.heading, dt * 10 * Math.max(1, sim.speed));
+      wf.fig.root.position.set(z.x, this.terrain.heightAt(z.x, z.y), z.y);
+      wf.fig.root.rotation.y = -wf.yaw;
+      wf.fig.pose(dead ? 0 : z.state === 'chase' ? 3 : z.speed > 0.1 ? 1 : 0, wf.phase, dead);
+    });
     const closeZ = near && this.rig.dist < 450 ? sim.horde.zombies
-      .filter((z) => (z.state !== 'dead' || sim.now - z.deadAt < 90000) && Math.hypot(z.x - this.rig.target.x, z.y - this.rig.target.z) < this.rig.dist * 0.9 + 40)
+      .filter((z) => z.kind !== 'wolf' && (z.state !== 'dead' || sim.now - z.deadAt < 90000) && Math.hypot(z.x - this.rig.target.x, z.y - this.rig.target.z) < this.rig.dist * 0.9 + 40)
       .sort((p, q) => Math.hypot(p.x - this.rig.target.x, p.y - this.rig.target.z) - Math.hypot(q.x - this.rig.target.x, q.y - this.rig.target.z))
       .slice(0, 40) : [];
     while (this.zFigures.length < closeZ.length) {
@@ -426,7 +456,7 @@ export class World3D {
       const gait = dead ? 0 : z.state === 'chase' ? 3 : z.state === 'alert' || z.state === 'search' ? 1.6 : z.state === 'wander' ? 1 : 0;
       zf.fig.pose({ gait, phase: zf.phase, crouch: false, aim: false, sleep: false, zombie: !dead, dead });
     });
-    this.fx.skip = new Set(closeZ.map((z) => z.id));
+    this.fx.skip = new Set([...closeZ.map((z) => z.id), ...sim.horde.zombies.filter((z) => z.kind === 'wolf').map((z) => z.id)]);
     this.fx.update(near, this.clock);
     for (const [id, a] of this.actors) if (!sim.survivors[id]) { this.scene.remove(a.fig.root); this.actors.delete(id); }
 

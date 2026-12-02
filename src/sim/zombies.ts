@@ -12,6 +12,7 @@ export type ZState = 'idle' | 'wander' | 'alert' | 'chase' | 'search' | 'dead';
 
 export interface Zombie {
   id: number;
+  kind: 'infected' | 'wolf';
   x: number;
   y: number;
   heading: number;
@@ -117,7 +118,7 @@ export class Horde {
   private make(x: number, y: number, style: number, cell: number): Zombie {
     const r = this.host.rng;
     return {
-      id: this.nextId++, x, y, heading: r.range(0, Math.PI * 2),
+      id: this.nextId++, kind: 'infected', x, y, heading: r.range(0, Math.PI * 2),
       state: 'idle', target: -1, tx: x, ty: y, health: 60, homeX: x, homeY: y, style, cell,
       aware: {}, nextThink: r.range(0, 2000), attackAt: 0, stateUntil: 0, lastSeenAt: 0, deadAt: 0, near: 0, speed: 0, // near=0 until the first think so manage() doesn't despawn it
     };
@@ -135,7 +136,7 @@ export class Horde {
 
   alive() {
     let n = 0;
-    for (const z of this.zombies) if (z.state !== 'dead') n++;
+    for (const z of this.zombies) if (z.state !== 'dead' && z.kind !== 'wolf') n++;
     return n;
   }
 
@@ -165,6 +166,7 @@ export class Horde {
       if (z.state === 'chase' || z.state === 'alert') return true;
       return z.near < DESPAWN_R;
     });
+    this.spawnWolves(alive);
     if (this.mult <= 0 || this.zombies.length > 700) return;
     const count = new Map<number, number>();
     for (const z of this.zombies) if (z.state !== 'dead') count.set(z.cell, (count.get(z.cell) ?? 0) + 1);
@@ -179,13 +181,41 @@ export class Horde {
         const c = this.cells.get(key);
         if (!c || !c.spots.length || now < c.nextSpawn) continue;
         c.kills = c.kills.filter((t) => now - t < RESPAWN_MS);
-        const want = Math.min(6, Math.round(c.want * 0.7 * this.mult));
+        const want = Math.min(6, Math.round(c.want * 0.6 * this.mult));
         if ((count.get(key) ?? 0) + c.kills.length >= want) continue;
         const spot = c.spots[Math.floor(H.rng.next() * c.spots.length)];
         if (alive.some((o) => Math.hypot(o.x - spot.x, o.y - spot.y) < SPAWN_MIN)) continue;
         this.zombies.push(this.make(spot.x, spot.y, c.style === 0 && H.rng.chance(0.15) ? 3 : c.style, key));
         count.set(key, (count.get(key) ?? 0) + 1);
         c.nextSpawn = now + 1500;
+      }
+    }
+  }
+
+  /** Wolf packs live in the wild forests, more of them the further north-west and at night. */
+  private spawnWolves(alive: Survivor[]) {
+    const H = this.host;
+    const wolves = this.zombies.filter((z) => z.kind === 'wolf' && z.state !== 'dead').length;
+    if (wolves > 40) return;
+    for (const s of alive) {
+      const wild = clamp(1 - (s.x + s.y) / MAP_METERS, 0, 1);
+      const p = 0.0009 * (0.15 + wild * wild * 3) * (1 + H.dark * 1.5);
+      if (!H.rng.chance(p)) continue;
+      if (this.zombies.some((z) => z.kind === 'wolf' && z.state !== 'dead' && Math.hypot(z.x - s.x, z.y - s.y) < 500)) continue;
+      // den somewhere in the forest, out of sight
+      for (let k = 0; k < 20; k++) {
+        const a = H.rng.range(0, Math.PI * 2), d = H.rng.range(160, 260);
+        const x = s.x + Math.cos(a) * d, y = s.y + Math.sin(a) * d;
+        if (H.world.ground[tileIndexAt(x, y)] !== Ground.Forest || !this.walkable(x, y)) continue;
+        if (this.cells.has(Math.floor(y / CELL) * 1000 + Math.floor(x / CELL))) continue; // not in villages
+        const n = H.rng.int(3, 5);
+        for (let j = 0; j < n; j++) {
+          const w = this.make(x + H.rng.range(-8, 8), y + H.rng.range(-8, 8), 0, -1);
+          w.kind = 'wolf';
+          w.health = 40;
+          this.zombies.push(w);
+        }
+        break;
       }
     }
   }
@@ -214,13 +244,15 @@ export class Horde {
   private think(z: Zombie, dt: number) {
     const H = this.host;
     const r = H.rng;
-    const range = (55 * (1 - H.dark) + 16 * H.dark) * (1 - H.weather.fog * 0.6);
+    const wolf = z.kind === 'wolf';
+    // wolves see better, and smell you even in the dark
+    const range = (wolf ? 85 * (1 - H.dark) + 35 * H.dark : 55 * (1 - H.dark) + 16 * H.dark) * (1 - H.weather.fog * 0.6);
     const mask = 1 - H.weather.rain * 0.4 - H.weather.wind * 0.2;
     let bestS: Survivor | null = null, bestA = 0;
     for (const s of H.survivors) {
       if (!s.alive) continue;
       const d = Math.hypot(s.x - z.x, s.y - z.y);
-      if (d > 90) { delete z.aware[s.id]; continue; }
+      if (d > (wolf ? 120 : 90)) { delete z.aware[s.id]; continue; }
       let a = z.aware[s.id] ?? 0;
       let gain = 0;
       const lit = s.light && H.dark > 0.3;
@@ -247,6 +279,17 @@ export class Horde {
       if (z.state !== 'chase') z.lastSeenAt = H.now;
       z.state = 'chase';
       z.target = bestS.id;
+      // a wolf on the hunt brings the pack with it
+      if (wolf) for (const o of this.zombies) {
+        if (o !== z && o.kind === 'wolf' && o.state !== 'dead' && o.state !== 'chase' && Math.hypot(o.x - z.x, o.y - z.y) < 80) {
+          o.state = 'chase'; o.target = bestS.id; o.lastSeenAt = H.now;
+        }
+      }
+    }
+    // a badly hurt wolf slinks away
+    if (wolf && z.health < 15 && z.state === 'chase') {
+      const s = H.survivors[z.target];
+      if (s) { z.state = 'search'; z.tx = z.x + (z.x - s.x) * 3; z.ty = z.y + (z.y - s.y) * 3; z.stateUntil = H.now + 20000; z.target = -1; }
     }
     switch (z.state) {
       case 'chase': {
@@ -284,7 +327,7 @@ export class Horde {
 
   private move(z: Zombie, dt: number) {
     const H = this.host;
-    let sp = SPEED[z.state];
+    let sp = SPEED[z.state] * (z.kind === 'wolf' ? (z.state === 'chase' ? 1.4 : 1.6) : 1);
     if (z.state === 'idle') { z.speed = 0; return; }
     const dx = z.tx - z.x, dy = z.ty - z.y;
     const d = Math.hypot(dx, dy);
@@ -294,7 +337,7 @@ export class Horde {
         z.speed = 0;
         z.heading = Math.atan2(dy, dx);
         if (H.now >= z.attackAt) {
-          z.attackAt = H.now + 1600 + H.rng.range(0, 500);
+          z.attackAt = H.now + (z.kind === 'wolf' ? 1200 : 1600) + H.rng.range(0, 500);
           H.zombieHit(z, s);
         }
         return;

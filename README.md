@@ -16,6 +16,17 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 6
+- **Team colours:** every team gets its own colour on the map dots and name labels, for as long as each member stays.
+- **The north-west is harsher:** colder the further you go (you need real winter gear), wolf packs in the wild
+  forests (more of them north-west and at night). Wolves outrun you; you fight them.
+- **Scarce loot:** about 1 in 2 ordinary buildings is empty, the rest hold 0–2 items; respawns take 45 minutes.
+- **Foraging:** berries, mushrooms and wild apples in the woods and tree lines when there's nothing else to eat.
+- **More human behaviour:** survivors face where they walk and turn smoothly, glance around when still, stop
+  short of towns and bases to watch them before going in, check their bearings before long trips, walk between
+  neighbouring houses, and cry out when hurt (which can give them away).
+- Bite infections can be fought off by a well-fed body; thirsty survivors find streams and lakes from the map.
+
 ## Version 5 (Stages 4 and 5: the full oblast, survival depth, events)
 - **The full 20 x 20 km Kostrova Oblast** (about an hour's run edge to edge): mountain range around Gora Kostyor,
   five rivers, lakes, cliffs and beaches; the port city of Kostrovsk and industrial Zavodsk, five towns, ~30 villages,

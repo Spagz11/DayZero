@@ -151,7 +151,8 @@ export class Figure {
     const sw = Math.sin(phase);
     const amp = gait <= 0 ? 0 : gait < 1.5 ? 0.45 : gait < 2.5 ? 0.75 : 1.0;
     const bob = Math.abs(Math.cos(phase)) * (gait > 1.5 ? 0.06 : 0.025) * Math.min(1, gait);
-    this.root.rotation.set(0, 0, 0);
+    // keep the yaw the caller set (which way the person faces); only reset lean/roll
+    this.root.rotation.set(0, this.root.rotation.y, 0);
     this.hips.position.y = (q.crouch ? 0.6 : 0.92) + bob;
     this.hips.rotation.set(0, 0, 0);
     this.chest.rotation.set(0, 0, q.crouch ? -0.45 : gait > 2.5 ? -0.28 : gait > 1.5 ? -0.12 : 0);
@@ -188,7 +189,7 @@ export class Figure {
       this.hips.rotation.x = Math.sin(phase * 0.5) * 0.12;
     }
     if (q.sleep || q.dead) {
-      this.root.rotation.set(0, 0, Math.PI / 2);
+      this.root.rotation.set(0, this.root.rotation.y, Math.PI / 2);
       this.hips.position.y = 0.2;
       for (let k = 0; k < 2; k++) {
         this.hp[k].rotation.set(0, 0, k ? 0.2 : 0.5);
@@ -230,4 +231,58 @@ export function lookFor(id: number, inv: { id: string }[], zombie = false, style
     rifle: inv.some((i) => ['mosin', 'sks', 'akm', 'svd', 'shotgun'].includes(i.id)),
     vest: has('platecarrier') ? 0x3e4630 : has('policevest') ? 0x23283a : 0,
   };
+}
+
+const wolfMat = new THREE.MeshLambertMaterial({ color: 0x6a645a });
+const wolfDark = new THREE.MeshLambertMaterial({ color: 0x3e3a34 });
+const W = {
+  body: new THREE.BoxGeometry(1.0, 0.36, 0.3),
+  head: new THREE.BoxGeometry(0.3, 0.26, 0.24),
+  snout: new THREE.BoxGeometry(0.2, 0.12, 0.14),
+  ear: new THREE.BoxGeometry(0.06, 0.12, 0.06),
+  leg: new THREE.BoxGeometry(0.08, 0.5, 0.08).translate(0, -0.25, 0),
+  tail: new THREE.BoxGeometry(0.42, 0.09, 0.09).translate(-0.21, 0, 0),
+};
+
+/** A grey wolf: trots when wandering, gallops when hunting, lies still when dead. */
+export class WolfFigure {
+  root = new THREE.Group();
+  /** everything that bobs/rolls lives in here so root keeps the world position */
+  private inner = new THREE.Group();
+  private legs: THREE.Group[] = [];
+  private tail = new THREE.Group();
+  private headG = new THREE.Group();
+  constructor() {
+    this.root.add(this.inner);
+    const body = new THREE.Mesh(W.body, wolfMat);
+    body.position.y = 0.62;
+    this.inner.add(body);
+    this.headG.position.set(0.55, 0.78, 0);
+    const head = new THREE.Mesh(W.head, wolfMat);
+    const snout = new THREE.Mesh(W.snout, wolfDark);
+    snout.position.set(0.22, -0.05, 0);
+    for (const z of [-0.07, 0.07]) { const e = new THREE.Mesh(W.ear, wolfDark); e.position.set(-0.05, 0.17, z); this.headG.add(e); }
+    this.headG.add(head, snout);
+    this.inner.add(this.headG);
+    for (const [x, z] of [[0.38, -0.1], [0.38, 0.1], [-0.38, -0.1], [-0.38, 0.1]]) {
+      const g = new THREE.Group();
+      g.position.set(x, 0.55, z);
+      g.add(new THREE.Mesh(W.leg, wolfDark));
+      this.legs.push(g);
+      this.inner.add(g);
+    }
+    this.tail.position.set(-0.5, 0.7, 0);
+    this.tail.add(new THREE.Mesh(W.tail, wolfMat));
+    this.inner.add(this.tail);
+    this.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true; });
+  }
+
+  pose(gait: number, phase: number, dead: boolean) {
+    this.inner.rotation.set(dead ? Math.PI / 2 : 0, 0, 0);
+    const amp = gait <= 0 ? 0 : gait < 2 ? 0.45 : 0.9;
+    this.legs.forEach((l, k) => { l.rotation.z = Math.sin(phase + (k % 2 ? Math.PI : 0) + (k > 1 ? 0.6 : 0)) * amp; });
+    this.tail.rotation.z = gait > 2 ? 0.1 : -0.5 + Math.sin(phase * 0.5) * 0.15;
+    this.headG.rotation.z = gait > 2 ? -0.2 : Math.sin(phase * 0.3) * 0.08;
+    this.inner.position.y = dead ? 0.2 : Math.abs(Math.sin(phase)) * (gait > 2 ? 0.08 : 0.02);
+  }
 }

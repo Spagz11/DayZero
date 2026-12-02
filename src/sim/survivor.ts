@@ -70,13 +70,15 @@ export interface Memory {
   beliefs: Belief[];
   /** told-about loot tips: settlement index -> game time */
   tips: Record<number, number>;
+  /** settlement index -> game time last scouted from outside */
+  scouted: Record<number, number>;
 }
 
 export type GoalKind =
   | 'travel' | 'loot' | 'water' | 'rest' | 'approach' | 'talk' | 'avoid' | 'hide' | 'follow'
   | 'investigate' | 'lootBody' | 'wander' | 'idle'
   | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt'
-  | 'fight' | 'flee' | 'crash';
+  | 'fight' | 'flee' | 'crash' | 'scout' | 'forage';
 
 export interface Combat {
   target: number; // survivor id or zombie id
@@ -182,6 +184,8 @@ export interface Survivor {
   /** infected seen recently (routes go round them) */
   zSeen: { id: number; x: number; y: number; at: number }[];
   replanAt: number; // real ms of the last forced replan
+  /** goal to go back to after a short interruption (scouting) */
+  resume?: Goal | null;
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {
@@ -198,7 +202,7 @@ export function routeFor(a: Archetype): RouteStyle {
 }
 
 export function emptyMemory(): Memory {
-  return { buildings: {}, settlements: {}, water: [], natural: [], people: {}, deaths: [], avoid: [], beliefs: [], tips: {} };
+  return { buildings: {}, settlements: {}, water: [], natural: [], people: {}, deaths: [], avoid: [], beliefs: [], tips: {}, scouted: {} };
 }
 
 export function fullName(s: Survivor) {

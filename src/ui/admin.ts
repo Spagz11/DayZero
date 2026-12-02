@@ -219,7 +219,7 @@ export class Admin {
         return;
       case 'resetAll':
         if (confirm('Reset all loot tables, zones and settings to default?')) {
-          const d = { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 30, zombieMultiplier: 1 };
+          const d = { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 45, zombieMultiplier: 1 };
           Object.assign(this.cfg, d);
           this.sim.world.zones.set(this.sim.world.zonesDefault);
           this.persist();

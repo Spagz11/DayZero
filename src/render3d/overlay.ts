@@ -68,7 +68,7 @@ export class Overlay {
         if (z.state === 'dead') continue;
         const g = view.project(z.x, view.groundAt(z.x, z.y), z.y);
         if (g.behind || g.x < 0 || g.y < 0 || g.x > this.w || g.y > this.h) continue;
-        ctx.fillStyle = z.state === 'chase' ? 'rgba(220,60,40,0.95)' : 'rgba(120,30,24,0.7)';
+        ctx.fillStyle = z.kind === 'wolf' ? (z.state === 'chase' ? 'rgba(230,230,230,0.95)' : 'rgba(150,150,150,0.8)') : z.state === 'chase' ? 'rgba(220,60,40,0.95)' : 'rgba(120,30,24,0.7)';
         ctx.fillRect(g.x - 1.5, g.y - 1.5, 3, 3);
       }
     }
@@ -80,6 +80,7 @@ export class Overlay {
     for (const s of sim.survivors) {
       if (!s.alive) continue;
       const sel = s.id === selected;
+      const team = sim.groupOf(s)?.color;
       const gy = view.groundAt(s.x, s.y);
       const p = view.project(s.x, gy + 2.1, s.y);
       if (p.behind || p.x < -150 || p.y < -150 || p.x > this.w + 150 || p.y > this.h + 60) continue;
@@ -90,7 +91,7 @@ export class Overlay {
       }
       if (far) {
         const g = view.project(s.x, gy, s.y);
-        ctx.fillStyle = sel ? '#ffd76a' : 'rgba(240,236,222,0.95)';
+        ctx.fillStyle = sel ? '#ffd76a' : team ?? 'rgba(240,236,222,0.95)';
         ctx.strokeStyle = 'rgba(0,0,0,0.75)';
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.arc(g.x, g.y, sel ? 5 : 3.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -111,7 +112,7 @@ export class Overlay {
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,0.75)';
       ctx.strokeText(s.first, p.x, y);
-      ctx.fillStyle = sel ? '#ffe08a' : '#f0ead8';
+      ctx.fillStyle = sel ? '#ffe08a' : team ?? '#f0ead8';
       ctx.fillText(s.first, p.x, y);
       const nw = ctx.measureText(s.first).width;
       this.hits.push({ id: s.id, x0: p.x - nw / 2 - 12, y0: y - 26, x1: p.x + nw / 2 + 12, y1: y + 8 });

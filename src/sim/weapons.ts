@@ -37,7 +37,7 @@ export const MELEE: Record<string, MeleeDef> = {
   huntingknife: { id: 'huntingknife', name: 'hunting knife', dmg: 32, rate: 0.75 },
   hammer: { id: 'hammer', name: 'hammer', dmg: 30, rate: 1.0 },
   kitchenknife: { id: 'kitchenknife', name: 'kitchen knife', dmg: 22, rate: 0.75 },
-  fists: { id: 'fists', name: 'fists', dmg: 7.5, rate: 0.75 },
+  fists: { id: 'fists', name: 'fists', dmg: 7.5, rate: 0.65 },
 };
 
 export function bestGun(inv: LootItem[], ammo: Record<string, number>): GunDef | null {
