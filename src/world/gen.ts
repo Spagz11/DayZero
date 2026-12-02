@@ -7,18 +7,26 @@ import { Noise2D, Rng, clamp, hash2, lerp, smoothstep } from '../rng';
 import { zoneIndex } from '../loot/zones';
 import { GridAStar } from './path';
 import {
-  Building, BuildingType, Ground, Poi, Road, Settlement, SettlementKind, Tree, WorldData,
+  Building, BuildingType, Field, Ground, GroundPatch, Poi, Road, RoofKind, Settlement, SettlementKind, Tree, WorldData,
 } from './types';
 
 const N = MAP_TILES;
 const I = (x: number, y: number) => y * N + x;
 const inb = (x: number, y: number) => x >= 0 && y >= 0 && x < N && y < N;
 
-export const BUILDING_SIZE: Record<BuildingType, [number, number]> = {
-  house: [3, 3], woodHouse: [3, 2], apartment: [10, 4], shop: [4, 3], police: [6, 4], clinic: [8, 5],
-  church: [4, 6], shed: [2, 2], barn: [7, 4], silo: [2, 2], tractorShed: [6, 4], warehouse: [9, 6],
-  factory: [12, 8], garage: [4, 3], barracks: [8, 3], tent: [3, 2], watchtower: [1, 1], hq: [7, 5],
-  huntingStand: [1, 1], huntingShack: [2, 2], fuelStation: [5, 4],
+export const BUILDING_SPEC: Record<BuildingType, { w: number; d: number; h: number; roof: RoofKind }> = {
+  house: { w: 9, d: 8, h: 3.2, roof: 'gable' }, woodHouse: { w: 7.5, d: 6.5, h: 2.8, roof: 'gable' },
+  apartment: { w: 46, d: 12, h: 15, roof: 'flat' }, shop: { w: 12, d: 10, h: 3.8, roof: 'flat' },
+  police: { w: 22, d: 13, h: 7, roof: 'flat' }, clinic: { w: 32, d: 15, h: 10, roof: 'flat' },
+  church: { w: 20, d: 10, h: 9, roof: 'gable' }, shed: { w: 4, d: 5, h: 2.4, roof: 'shed' },
+  barn: { w: 22, d: 12, h: 6, roof: 'gable' }, silo: { w: 6, d: 6, h: 14, roof: 'dome' },
+  tractorShed: { w: 24, d: 14, h: 6, roof: 'gable' }, warehouse: { w: 40, d: 20, h: 8, roof: 'gable' },
+  factory: { w: 50, d: 30, h: 11, roof: 'flat' }, garage: { w: 7, d: 6, h: 3, roof: 'flat' },
+  garageRow: { w: 30, d: 6.5, h: 2.8, roof: 'flat' }, barracks: { w: 36, d: 12, h: 6.5, roof: 'gable' },
+  tent: { w: 8, d: 5, h: 2.6, roof: 'tent' }, watchtower: { w: 3, d: 3, h: 7, roof: 'shed' },
+  hq: { w: 28, d: 16, h: 7, roof: 'flat' }, huntingStand: { w: 2, d: 2, h: 4, roof: 'shed' },
+  huntingShack: { w: 5, d: 6, h: 2.8, roof: 'gable' }, fuelStation: { w: 10, d: 8, h: 3.5, roof: 'flat' },
+  cowshed: { w: 60, d: 12, h: 5, roof: 'gable' },
 };
 
 interface SiteDef { name: string; kind: SettlementKind; fx: number; fy: number; r: number }
@@ -60,7 +68,8 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     for (let x = 0; x < N; x++) {
       const nx = x / N, ny = y / N;
       const base = nH.fbm(nx * 4, ny * 4, 6);
-      const hills = 22 + base * 48;
+      const valley = 1 - Math.abs(nC.noise(nx * 5 + 3, ny * 5 + 9));
+      const hills = 22 + base * 52 + valley * valley * 26;
       const nwRise = (1 - (nx + ny) / 2) * 60;
       const dmx = x - mx, dmy = y - my;
       const g = Math.exp(-(dmx * dmx + dmy * dmy) / (2 * 95 * 95));
@@ -251,7 +260,7 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     const i = navTile(x, y);
     if (ground[i] === Ground.Sea) return Infinity;
     if (road[i]) return 0.35;
-    let c = 1 + slopeAt(x * NAV_CELL, y * NAV_CELL) * 14;
+    let c = 1 + slopeAt(x * NAV_CELL, y * NAV_CELL) * 14 + (nS.noise(x * 0.04, y * 0.04) + 0.7) * 0.5;
     if (ground[i] === Ground.River) c += 30;
     else if (ground[i] === Ground.Lake) c += 400;
     else if (ground[i] === Ground.Forest) c += 0.6;
@@ -283,6 +292,9 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
       Math.floor(b.x / TILE / NAV_CELL), Math.floor(b.y / TILE / NAV_CELL), roadCost, 150000, 0.35,
     );
     if (!p || p.length < 2) return;
+    // skip links that would mostly run on top of an existing road
+    const shared = p.filter((i) => road[navTile(i % NAV_GRID, Math.floor(i / NAV_GRID))]).length / p.length;
+    if (shared > 0.55 && roads.length) return;
     let pts = p.filter((_, k) => k % 3 === 0 || k === p.length - 1)
       .map((i) => ({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE, y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE }));
     pts = chaikin(chaikin(pts));
@@ -326,247 +338,476 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     buildRoad(h, best, 'dirt');
   }
 
-  // ---------- 6. Streets & buildings ----------
-  onProgress?.('Building houses…');
+  // ---------- 6. Organic streets, buildings & compounds ----------
+  onProgress?.('Building villages…');
   const buildings: Building[] = [];
   const pois: Poi[] = [];
   const fences: WorldData['fences'] = [];
-  const canPlace = (tx: number, ty: number, tw: number, th: number, pad = 1) => {
-    for (let y = ty - pad; y < ty + th + pad; y++) for (let x = tx - pad; x < tx + tw + pad; x++) {
-      if (!inb(x, y)) return false;
-      const i = I(x, y);
-      if (bmap[i]) return false;
-      if (y >= ty && y < ty + th && x >= tx && x < tx + tw) {
-        if (road[i] || ground[i] === Ground.Sea || ground[i] === Ground.River || ground[i] === Ground.Lake || ground[i] === Ground.Rock) return false;
-      }
+  const patches: GroundPatch[] = [];
+  const isBlockedGround = (i: number) => ground[i] === Ground.Sea || ground[i] === Ground.River || ground[i] === Ground.Lake || ground[i] === Ground.Rock;
+
+  /** Visit tiles covered by a rotated rectangle (centre cx,cy metres; w along rot, d across). */
+  const rectTiles = (cx: number, cy: number, w: number, d: number, rot: number, pad: number, fn: (x: number, y: number) => boolean | void) => {
+    const c = Math.cos(rot), s = Math.sin(rot);
+    const hw = w / 2 + pad, hd = d / 2 + pad;
+    const ex = Math.abs(c) * hw + Math.abs(s) * hd, ey = Math.abs(s) * hw + Math.abs(c) * hd;
+    const x0 = Math.floor((cx - ex) / TILE), x1 = Math.floor((cx + ex) / TILE);
+    const y0 = Math.floor((cy - ey) / TILE), y1 = Math.floor((cy + ey) / TILE);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const dx = (x + 0.5) * TILE - cx, dy = (y + 0.5) * TILE - cy;
+      const lx = dx * c + dy * s, ly = -dx * s + dy * c;
+      if (Math.abs(lx) <= hw && Math.abs(ly) <= hd) if (fn(x, y) === false) return false;
     }
     return true;
   };
-  const place = (type: BuildingType, tx: number, ty: number, si: number, rot = false, pad = 1): Building | null => {
-    let [tw, th] = BUILDING_SIZE[type];
-    if (rot) [tw, th] = [th, tw];
-    if (!canPlace(tx, ty, tw, th, pad)) return null;
-    const b: Building = {
-      id: buildings.length, type, tx, ty, tw, th, settlement: si, zone: 'residential', tier: 1, loot: [],
-      lastSearched: -1, doorOpen: false, lootSpawnedAt: 0,
-    };
-    buildings.push(b);
-    let hsum = 0;
-    for (let y = ty; y < ty + th; y++) for (let x = tx; x < tx + tw; x++) { hsum += height[I(x, y)]; }
-    const havg = hsum / (tw * th);
-    for (let y = ty - 1; y <= ty + th; y++) for (let x = tx - 1; x <= tx + tw; x++) {
-      if (!inb(x, y)) continue;
+
+  const canPlaceR = (cx: number, cy: number, w: number, d: number, rot: number, pad = 2) => {
+    const okPad = rectTiles(cx, cy, w, d, rot, pad, (x, y) => inb(x, y) && !bmap[I(x, y)]);
+    if (!okPad) return false;
+    return rectTiles(cx, cy, w, d, rot, -0.5, (x, y) => {
       const i = I(x, y);
-      tree[i] = Tree.None;
-      if (y >= ty && y < ty + th && x >= tx && x < tx + tw) {
-        bmap[i] = b.id + 1;
-        height[i] = havg;
-      }
-      if (ground[i] === Ground.Forest || ground[i] === Ground.Grass || ground[i] === Ground.Marsh || ground[i] === Ground.Field) {
-        ground[i] = type === 'huntingStand' || type === 'watchtower' ? ground[i] : Ground.Yard;
-      }
-    }
-    return b;
-  };
-  const addPoi = (kind: Poi['kind'], tx: number, ty: number) => {
-    pois.push({ id: pois.length, kind, x: (tx + 0.5) * TILE, y: (ty + 0.5) * TILE });
-    tree[I(tx, ty)] = Tree.None;
+      return inb(x, y) && !road[i] && !isBlockedGround(i);
+    }) && inb(Math.floor(cx / TILE), Math.floor(cy / TILE)) && !road[I(Math.floor(cx / TILE), Math.floor(cy / TILE))];
   };
 
-  const pickType = (kind: SettlementKind, f: number): BuildingType => {
+  const placeR = (type: BuildingType, cx: number, cy: number, rot: number, si: number, opts: { pad?: number; jitter?: number; groundKind?: Ground } = {}): Building | null => {
+    const sp = BUILDING_SPEC[type];
+    const j = opts.jitter ?? (type === 'house' || type === 'woodHouse' || type === 'shed' ? 0.15 : 0.05);
+    const w = sp.w * rng.range(1 - j, 1 + j), d = sp.d * rng.range(1 - j, 1 + j);
+    if (!canPlaceR(cx, cy, w, d, rot, opts.pad ?? 2)) return null;
+    const id = buildings.length;
+    let hs = 0, hn = 0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    rectTiles(cx, cy, w, d, rot, 0, (x, y) => {
+      const i = I(x, y);
+      bmap[i] = id + 1;
+      hs += height[i]; hn++;
+      minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+    });
+    const ctx = Math.floor(cx / TILE), cty = Math.floor(cy / TILE);
+    if (!hn) {
+      bmap[I(ctx, cty)] = id + 1;
+      hs = height[I(ctx, cty)]; hn = 1;
+      minX = maxX = ctx; minY = maxY = cty;
+    }
+    const havg = hs / hn;
+    rectTiles(cx, cy, w, d, rot, 3, (x, y) => {
+      if (!inb(x, y)) return;
+      const i = I(x, y);
+      tree[i] = Tree.None;
+      if (bmap[i] === id + 1) height[i] = lerp(height[i], havg, 0.7);
+      if (opts.groundKind !== undefined && !isBlockedGround(i) && (ground[i] === Ground.Forest || ground[i] === Ground.Grass || ground[i] === Ground.Marsh)) ground[i] = opts.groundKind;
+    });
+    const tall = type === 'apartment' ? 3 * rng.int(4, 5) + 0.5 : type === 'clinic' ? 3.4 * rng.int(2, 3) : sp.h * rng.range(0.92, 1.1);
+    const b: Building = {
+      id, type, x: cx, y: cy, w, d, rot, h: tall, roof: sp.roof, style: rng.int(0, 7),
+      tx: minX, ty: minY, tw: maxX - minX + 1, th: maxY - minY + 1,
+      settlement: si, zone: 'residential', tier: 1, loot: [], lastSearched: -1, doorOpen: false, lootSpawnedAt: 0,
+    };
+    buildings.push(b);
+    return b;
+  };
+
+  const addPoi = (kind: Poi['kind'], x: number, y: number) => {
+    const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+    if (!inb(tx, ty)) return false;
+    const i = I(tx, ty);
+    if (bmap[i] || road[i] || isBlockedGround(i)) return false;
+    pois.push({ id: pois.length, kind, x, y });
+    tree[i] = Tree.None;
+    return true;
+  };
+
+  /** Polyline sampler: walks along points, calling fn(x, y, tangent, dist). */
+  const walk = (pts: { x: number; y: number }[], step: () => number, fn: (x: number, y: number, ang: number) => void) => {
+    let next = step() * rng.range(0, 1);
+    let acc = 0;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const a = pts[k], b = pts[k + 1];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      while (acc + len >= next) {
+        const t = (next - acc) / len;
+        fn(lerp(a.x, b.x, t), lerp(a.y, b.y, t), ang);
+        next += step();
+      }
+      acc += len;
+    }
+  };
+
+  const growStreet = (sx: number, sy: number, ang: number, maxLen: number, s: Settlement): { x: number; y: number }[] | null => {
+    const pts = [{ x: sx, y: sy }];
+    let x = sx, y = sy, a = ang, len = 0;
+    const turn = rng.range(-0.05, 0.05);
+    while (len < maxLen) {
+      a += turn + rng.range(-0.12, 0.12);
+      x += Math.cos(a) * 8;
+      y += Math.sin(a) * 8;
+      len += 8;
+      const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+      if (!inb(tx, ty) || isBlockedGround(I(tx, ty)) || slopeAt(tx, ty) > 0.35) break;
+      if (Math.hypot(x - s.x, y - s.y) > s.r * 1.12) break;
+      pts.push({ x, y });
+      if (len > 24 && road[I(tx, ty)]) break; // joined the network
+    }
+    return len >= 32 ? pts : null;
+  };
+
+  const pickTown = (f: number): BuildingType => {
     const r = rng.next();
-    switch (kind) {
-      case 'town':
-        if (f < 0.4) return r < 0.4 ? 'apartment' : r < 0.6 ? 'shop' : r < 0.9 ? 'house' : 'garage';
-        return r < 0.45 ? 'house' : r < 0.72 ? 'woodHouse' : r < 0.85 ? 'shed' : r < 0.95 ? 'garage' : 'shop';
-      case 'village':
-        return r < 0.55 ? 'woodHouse' : r < 0.7 ? 'house' : r < 0.85 ? 'shed' : r < 0.95 ? 'barn' : 'shop';
-      case 'industrial':
-        return r < 0.3 ? 'warehouse' : r < 0.45 ? 'factory' : r < 0.75 ? 'garage' : 'shed';
-      case 'military':
-        return r < 0.45 ? 'barracks' : r < 0.85 ? 'tent' : 'garage';
-      case 'farm':
-        return r < 0.35 ? 'barn' : r < 0.5 ? 'silo' : r < 0.75 ? 'tractorShed' : r < 0.9 ? 'shed' : 'woodHouse';
-      default:
-        return 'huntingShack';
+    if (f < 0.32) return r < 0.32 ? 'apartment' : r < 0.47 ? 'shop' : r < 0.9 ? 'house' : 'garageRow';
+    if (f < 0.6) return r < 0.6 ? 'house' : r < 0.88 ? 'woodHouse' : r < 0.94 ? 'shop' : 'garageRow';
+    return r < 0.45 ? 'house' : 'woodHouse';
+  };
+  const pickVillage = (): BuildingType => {
+    const r = rng.next();
+    return r < 0.62 ? 'woodHouse' : r < 0.95 ? 'house' : 'shop';
+  };
+
+  const roadHalf = (k: Road['kind']) => (k === 'main' ? 3.6 : k === 'street' ? 2.8 : 2);
+
+  const lineSettlement = (s: Settlement, si: number) => {
+    const town = s.kind === 'town';
+    // seed points: anywhere on the network inside the settlement
+    const near = () => {
+      const cands: { x: number; y: number; ang: number }[] = [];
+      for (const r of roads) {
+        for (let k = 0; k < r.pts.length - 1; k++) {
+          const p = r.pts[k];
+          if (Math.hypot(p.x - s.x, p.y - s.y) < s.r * 0.85) {
+            cands.push({ x: p.x, y: p.y, ang: Math.atan2(r.pts[k + 1].y - p.y, r.pts[k + 1].x - p.x) });
+          }
+        }
+      }
+      return cands;
+    };
+    const nStreets = town ? 15 : s.kind === 'village' ? 7 : 2;
+    for (let k = 0, tries = 0; k < nStreets && tries < nStreets * 6; tries++) {
+      const c = near();
+      const seedPt = c.length ? rng.pick(c) : { x: s.x, y: s.y, ang: rng.range(0, Math.PI * 2) };
+      const ang = seedPt.ang + (rng.chance(0.5) ? 1 : -1) * (Math.PI / 2 + rng.range(-0.45, 0.45));
+      const pts = growStreet(seedPt.x, seedPt.y, ang, rng.range(s.r * 0.35, s.r * 0.95), s);
+      if (!pts) continue;
+      const smooth = chaikin(pts);
+      roads.push({ kind: 'street', pts: smooth });
+      markRoad(smooth, 0.55);
+      k++;
+    }
+    // specials first, near the centre
+    const specials: BuildingType[] = [];
+    if (town) specials.push('police', 'clinic', 'church', 'apartment', 'apartment', 'apartment', 'shop');
+    if (s.kind === 'village') { if (rng.chance(0.6)) specials.push('church'); specials.push('shop'); }
+    if (s.name === 'Gorelovo') specials.push('clinic', 'police');
+    const nearRoads = roads.filter((r) => r.pts.some((p) => Math.hypot(p.x - s.x, p.y - s.y) < s.r));
+    const sidePts: { x: number; y: number; ang: number; half: number; d: number }[] = [];
+    for (const r of nearRoads) {
+      walk(r.pts, () => 6, (x, y, ang) => {
+        const d = Math.hypot(x - s.x, y - s.y);
+        if (d < s.r) sidePts.push({ x, y, ang, half: roadHalf(r.kind), d });
+      });
+    }
+    sidePts.sort((a, b) => a.d - b.d);
+    for (const sp of specials) {
+      const spec = BUILDING_SPEC[sp];
+      for (let k = 0; k < Math.min(sidePts.length, 120); k++) {
+        const p = sidePts[Math.floor(k * 0.9)];
+        const side = rng.chance(0.5) ? 1 : -1;
+        const nx = -Math.sin(p.ang) * side, ny = Math.cos(p.ang) * side;
+        const off = p.half + rng.range(5, 10) + spec.d / 2;
+        if (placeR(sp, p.x + nx * off, p.y + ny * off, p.ang + rng.range(-0.03, 0.03), si, { groundKind: Ground.Yard })) {
+          patches.push({ kind: 'concrete', x: p.x + nx * (p.half + (off - p.half - spec.d / 2) / 2), y: p.y + ny * (p.half + (off - p.half - spec.d / 2) / 2), w: spec.w * 0.9, d: off - p.half - spec.d / 2, rot: p.ang });
+          break;
+        }
+      }
+    }
+    // houses along every road through the settlement
+    for (const r of nearRoads) {
+      const half = roadHalf(r.kind);
+      walk(r.pts, () => rng.range(11, 19), (x, y, ang) => {
+        const dist = Math.hypot(x - s.x, y - s.y);
+        const f = dist / s.r;
+        if (f > 1.05) return;
+        for (const side of [1, -1]) {
+          const pBuild = (town ? 0.92 : 0.82) * (1 - smoothstep(0.7, 1.05, f)) * (r.kind === 'main' && !town ? 0.7 : 1);
+          if (!rng.chance(pBuild)) continue;
+          const type = town ? pickTown(f) : pickVillage();
+          const spec = BUILDING_SPEC[type];
+          const nx = -Math.sin(ang) * side, ny = Math.cos(ang) * side;
+          const setback = town && f < 0.4 ? rng.range(2.5, 6) : rng.range(4, 11);
+          const off = half + setback + spec.d / 2;
+          const rot = ang + rng.range(-0.07, 0.07) + (rng.chance(0.08) ? Math.PI / 2 : 0);
+          const bx = x + nx * off, by = y + ny * off;
+          const b = placeR(type, bx, by, rot, si, { groundKind: Ground.Yard });
+          if (!b) continue;
+          // front path from the road to the door
+          patches.push({ kind: 'dirt', x: x + nx * (half + setback / 2), y: y + ny * (half + setback / 2), w: 1.3, d: setback + 0.5, rot: ang });
+          if (type === 'house' || type === 'woodHouse') {
+            const gd = rng.range(12, 32), gw = b.w + rng.range(0, 8);
+            const gx = bx + nx * (b.d / 2 + gd / 2 + 1), gy = by + ny * (b.d / 2 + gd / 2 + 1);
+            const gtx = Math.floor(gx / TILE), gty = Math.floor(gy / TILE);
+            if (inb(gtx, gty) && !road[I(gtx, gty)] && !bmap[I(gtx, gty)] && !isBlockedGround(I(gtx, gty))) {
+              patches.push({ kind: 'garden', x: gx, y: gy, w: gw, d: gd, rot: ang });
+              rectTiles(gx, gy, gw, gd, ang, 0, (tx, ty) => { if (inb(tx, ty)) tree[I(tx, ty)] = hash2(tx, ty, 77) < 0.08 ? Tree.Oak : Tree.None; });
+              if (rng.chance(0.45)) {
+                const sx = gx + nx * (gd / 2 - 3) + Math.cos(ang) * (gw / 2 - 3) * (rng.chance(0.5) ? 1 : -1);
+                const sy = gy + ny * (gd / 2 - 3) + Math.sin(ang) * (gw / 2 - 3) * (rng.chance(0.5) ? 1 : -1);
+                placeR('shed', sx, sy, ang, si, { pad: 0.5 });
+              }
+            }
+          } else if (type === 'apartment' || type === 'shop') {
+            patches.push({ kind: 'concrete', x: bx + nx * (b.d / 2 + 6), y: by + ny * (b.d / 2 + 6), w: b.w + 6, d: 10, rot: ang });
+          }
+        }
+      });
+    }
+    // water pumps along streets
+    const pumps = town ? 3 : 2;
+    for (let k = 0, tries = 0; k < pumps && tries < 300 && sidePts.length; tries++) {
+      const p = sidePts[Math.floor(rng.next() * Math.min(sidePts.length, 30 + k * 40))];
+      const side = rng.chance(0.5) ? 1 : -1;
+      const x = p.x - Math.sin(p.ang) * side * (p.half + 2), y = p.y + Math.cos(p.ang) * side * (p.half + 2);
+      if (pois.some((q) => Math.hypot(q.x - x, q.y - y) < 70)) continue;
+      if (addPoi('waterPump', x, y)) k++;
+    }
+  };
+
+  const compound = (s: Settlement, si: number) => {
+    // align with the road passing through
+    let ang = rng.range(0, Math.PI);
+    let bd = Infinity;
+    for (const r of roads) for (let k = 0; k < r.pts.length - 1; k++) {
+      const d = Math.hypot(r.pts[k].x - s.x, r.pts[k].y - s.y);
+      if (d < bd) { bd = d; ang = Math.atan2(r.pts[k + 1].y - r.pts[k].y, r.pts[k + 1].x - r.pts[k].x); }
+    }
+    const W = s.kind === 'military' ? 330 : s.kind === 'industrial' ? 260 : 190;
+    const H = s.kind === 'military' ? 280 : s.kind === 'industrial' ? 190 : 140;
+    const c = Math.cos(ang), sn = Math.sin(ang);
+    const toWorld = (u: number, v: number) => ({ x: s.x + u * c - v * sn, y: s.y + u * sn + v * c });
+    const gKind = s.kind === 'farm' ? Ground.Yard : Ground.Concrete;
+    patches.push({ kind: s.kind === 'farm' ? 'yard' : 'concrete', x: s.x, y: s.y, w: W, d: H, rot: ang });
+    rectTiles(s.x, s.y, W, H, ang, 0, (x, y) => {
+      if (!inb(x, y)) return;
+      const i = I(x, y);
+      if (isBlockedGround(i)) return;
+      tree[i] = Tree.None;
+      ground[i] = gKind;
+    });
+    const rows: { types: BuildingType[]; rot: number }[] = [];
+    if (s.kind === 'military') {
+      rows.push({ types: ['barracks', 'barracks', 'barracks', 'barracks'], rot: 0 });
+      rows.push({ types: ['hq', 'garageRow', 'garageRow'], rot: 0 });
+      rows.push({ types: ['tent', 'tent', 'tent', 'tent', 'tent', 'tent', 'tent', 'tent'], rot: Math.PI / 2 });
+      rows.push({ types: ['barracks', 'barracks', 'warehouse'], rot: 0 });
+      rows.push({ types: ['tent', 'tent', 'tent', 'tent', 'tent', 'tent'], rot: 0 });
+    } else if (s.kind === 'industrial') {
+      rows.push({ types: ['warehouse', 'warehouse', 'garageRow', 'shed'], rot: 0 });
+      rows.push({ types: ['factory', 'warehouse', 'shed'], rot: 0 });
+      rows.push({ types: ['garageRow', 'garageRow', 'warehouse', 'garage', 'garage'], rot: 0 });
+      rows.push({ types: ['warehouse', 'shed', 'shed', 'tractorShed'], rot: 0 });
+    } else {
+      rows.push({ types: ['cowshed', 'silo', 'silo'], rot: 0 });
+      rows.push({ types: ['cowshed', 'tractorShed'], rot: 0 });
+      rows.push({ types: ['barn', 'cowshed', 'shed'], rot: 0 });
+      rows.push({ types: ['woodHouse', 'woodHouse', 'shed', 'tractorShed'], rot: 0 });
+    }
+    const rowGap = H / (rows.length + 0.6);
+    rows.forEach((row, ri) => {
+      const v = -H / 2 + rowGap * (ri + 0.8);
+      let u = -W / 2 + rng.range(10, 24);
+      for (const t of row.types) {
+        const sp = BUILDING_SPEC[t];
+        const along = row.rot ? sp.d : sp.w;
+        u += along / 2;
+        if (u > W / 2 - 8) break;
+        const p = toWorld(u, v + rng.range(-3, 3));
+        placeR(t, p.x, p.y, ang + row.rot, si, { pad: 2, jitter: 0.04 });
+        u += along / 2 + rng.range(8, 20);
+      }
+    });
+    if (s.kind === 'military') {
+      // fence with gaps where roads pass, watchtowers at the corners
+      const corners = [toWorld(-W / 2, -H / 2), toWorld(W / 2, -H / 2), toWorld(W / 2, H / 2), toWorld(-W / 2, H / 2)];
+      for (let k = 0; k < 4; k++) {
+        const a = corners[k], b = corners[(k + 1) % 4];
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const n = Math.ceil(len / 6);
+        let start: { x: number; y: number } | null = null;
+        for (let j = 0; j <= n; j++) {
+          const p = { x: lerp(a.x, b.x, j / n), y: lerp(a.y, b.y, j / n) };
+          const tx = Math.floor(p.x / TILE), ty = Math.floor(p.y / TILE);
+          const blocked = !inb(tx, ty) || road[I(tx, ty)] || isBlockedGround(I(tx, ty));
+          if (!blocked && !start) start = p;
+          if ((blocked || j === n) && start) {
+            fences.push({ x1: start.x, y1: start.y, x2: p.x, y2: p.y });
+            start = null;
+          }
+        }
+        const inset = toWorld((k === 0 || k === 3 ? -1 : 1) * (W / 2 - 4), (k < 2 ? -1 : 1) * (H / 2 - 4));
+        placeR('watchtower', inset.x, inset.y, ang, si, { pad: 0.5, jitter: 0 });
+      }
+      const pp = toWorld(rng.range(-40, 40), rng.range(-30, 30));
+      addPoi('waterPump', pp.x, pp.y);
+    }
+    if (s.kind === 'farm') {
+      const pp = toWorld(W / 2 - 15, H / 2 - 15);
+      addPoi('well', pp.x, pp.y);
     }
   };
 
   settlements.forEach((s, si) => {
-    const cx = Math.floor(s.x / TILE), cy = Math.floor(s.y / TILE);
-    const R = s.r / TILE;
     if (s.kind === 'hunting') {
-      for (let k = 0; k < 20 && !place('huntingShack', cx - 1 + rng.int(-4, 4), cy - 1 + rng.int(-4, 4), si, false, 0); k++);
-      for (let k = 0; k < 3; k++) {
-        const a = rng.range(0, Math.PI * 2), d = rng.range(8, 18);
-        place('huntingStand', Math.round(cx + Math.cos(a) * d), Math.round(cy + Math.sin(a) * d), si, false, 0);
+      const cx = s.x, cy = s.y;
+      patches.push({ kind: 'dirt', x: cx, y: cy, w: 26, d: 20, rot: rng.range(0, Math.PI) });
+      rectTiles(cx, cy, 26, 20, 0, 4, (x, y) => { if (inb(x, y)) tree[I(x, y)] = Tree.None; });
+      for (let k = 0; k < 20 && !placeR('huntingShack', cx + rng.range(-8, 8), cy + rng.range(-8, 8), rng.range(0, Math.PI), si); k++);
+      for (let k = 0, t = 0; k < 3 && t < 40; t++) {
+        const a = rng.range(0, Math.PI * 2), d = rng.range(35, 80);
+        if (placeR('huntingStand', cx + Math.cos(a) * d, cy + Math.sin(a) * d, rng.range(0, Math.PI), si, { pad: 0.5 })) k++;
       }
       return;
     }
-    // Axis-aligned street grid
-    const spacing = s.kind === 'military' ? 18 : s.kind === 'industrial' ? 20 : s.kind === 'farm' ? 22 : 14;
-    const ox = cx + rng.int(0, spacing - 1), oy = cy + rng.int(0, spacing - 1);
-    const lines: { horiz: boolean; c: number; a: number; b: number }[] = [];
-    for (let k = -Math.floor(R / spacing); k <= Math.floor(R / spacing); k++) {
-      const c = oy + k * spacing;
-      const half = Math.sqrt(Math.max(0, R * R - (c - cy) ** 2)) * rng.range(0.6, 1);
-      if (half > 6) lines.push({ horiz: true, c, a: Math.round(cx - half), b: Math.round(cx + half) });
-      const c2 = ox + k * spacing;
-      const half2 = Math.sqrt(Math.max(0, R * R - (c2 - cx) ** 2)) * rng.range(0.6, 1);
-      if (half2 > 6 && (s.kind === 'town' || s.kind === 'industrial' || s.kind === 'military' || rng.chance(0.5))) {
-        lines.push({ horiz: false, c: c2, a: Math.round(cy - half2), b: Math.round(cy + half2) });
-      }
-    }
-    const streetPts: { x: number; y: number; horiz: boolean }[] = [];
-    for (const L of lines) {
-      // clip line at water
-      let segStart: number | null = null;
-      const flush = (end: number) => {
-        if (segStart !== null && end - segStart > 4) {
-          const p1 = L.horiz ? { x: segStart * TILE, y: (L.c + 0.5) * TILE } : { x: (L.c + 0.5) * TILE, y: segStart * TILE };
-          const p2 = L.horiz ? { x: end * TILE, y: (L.c + 0.5) * TILE } : { x: (L.c + 0.5) * TILE, y: end * TILE };
-          roads.push({ kind: 'street', pts: [p1, p2] });
-          markRoad([p1, p2], 0.5);
-          for (let t = segStart; t < end; t += 1) streetPts.push(L.horiz ? { x: t, y: L.c, horiz: true } : { x: L.c, y: t, horiz: false });
-        }
-        segStart = null;
-      };
-      for (let t = L.a; t <= L.b; t++) {
-        const x = L.horiz ? t : L.c, y = L.horiz ? L.c : t;
-        const ok = inb(x, y) && !isWaterTile(I(x, y)) && ground[I(x, y)] !== Ground.Rock;
-        if (ok && segStart === null) segStart = t;
-        if (!ok) flush(t);
-      }
-      flush(L.b);
-    }
-    // specials near the centre
-    const specials: BuildingType[] = [];
-    if (s.kind === 'town') specials.push('police', 'clinic', 'church', 'apartment', 'apartment');
-    if (s.kind === 'village' && rng.chance(0.6)) specials.push('church');
-    if (s.kind === 'village' && s.name === 'Gorelovo') specials.push('clinic', 'police');
-    if (s.kind === 'military') specials.push('hq', 'barracks', 'barracks');
-    if (s.kind === 'industrial') specials.push('factory', 'warehouse');
-    const order = streetPts
-      .map((p) => ({ p, d: Math.hypot(p.x - cx, p.y - cy) }))
-      .sort((a, b) => a.d - b.d);
-    for (const sp of specials) {
-      for (let k = 0; k < order.length; k += 3) {
-        const { p } = order[k];
-        const [bw, bh] = BUILDING_SIZE[sp];
-        const side = rng.chance(0.5) ? 1 : -1;
-        const tx = p.horiz ? p.x : side > 0 ? p.x + 2 : p.x - 1 - bw;
-        const ty = p.horiz ? (side > 0 ? p.y + 2 : p.y - 1 - bh) : p.y;
-        if (place(sp, tx, ty, si)) break;
-      }
-    }
-    // fill along streets
-    const density = s.kind === 'farm' ? 0.25 : s.kind === 'military' ? 0.5 : s.kind === 'industrial' ? 0.45 : 0.85;
-    for (let k = 0; k < streetPts.length; k++) {
-      const p = streetPts[k];
-      if (k % 2 || !rng.chance(density)) continue;
-      const f = Math.hypot(p.x - cx, p.y - cy) / R;
-      for (const side of [1, -1]) {
-        const type = pickType(s.kind, f);
-        const rot = (type === 'apartment' || type === 'barracks') && !p.horiz;
-        let [bw, bh] = BUILDING_SIZE[type];
-        if (rot) [bw, bh] = [bh, bw];
-        const gap = s.kind === 'village' || s.kind === 'farm' ? rng.int(2, 4) : 2;
-        const tx = p.horiz ? p.x : side > 0 ? p.x + gap : p.x + 1 - gap - bw;
-        const ty = p.horiz ? (side > 0 ? p.y + gap : p.y + 1 - gap - bh) : p.y;
-        place(type, tx, ty, si, rot);
-      }
-    }
-    // water pumps
-    const pumps = s.kind === 'town' ? 3 : s.kind === 'village' ? 2 : 1;
-    for (let k = 0, tries = 0; k < pumps && tries < 200; tries++) {
-      const p = order[Math.floor(rng.next() * Math.min(order.length, 40 + k * 60))];
-      if (!p) break;
-      const tx = p.p.horiz ? p.p.x : p.p.x + 1, ty = p.p.horiz ? p.p.y + 1 : p.p.y;
-      if (!inb(tx, ty) || bmap[I(tx, ty)] || road[I(tx, ty)] || isWaterTile(I(tx, ty))) continue;
-      if (pois.some((q) => Math.hypot(q.x - (tx + 0.5) * TILE, q.y - (ty + 0.5) * TILE) < 60)) continue;
-      addPoi(s.kind === 'farm' ? 'well' : 'waterPump', tx, ty);
-      k++;
-    }
-    if (s.kind === 'military') {
-      const r = R * 0.95;
-      const x0 = (cx - r) * TILE, x1 = (cx + r) * TILE, y0 = (cy - r) * TILE, y1 = (cy + r) * TILE;
-      const gw = 14;
-      const midx = (x0 + x1) / 2;
-      fences.push({ x1: x0, y1: y0, x2: x1, y2: y0 }, { x1: x1, y1: y0, x2: x1, y2: y1 }, { x1: x0, y1: y0, x2: x0, y2: y1 });
-      fences.push({ x1: x0, y1: y1, x2: midx - gw, y2: y1 }, { x1: midx + gw, y1: y1, x2: x1, y2: y1 });
-      for (const [qx, qy] of [[cx - r + 1, cy - r + 1], [cx + r - 2, cy - r + 1], [cx - r + 1, cy + r - 2], [cx + r - 2, cy + r - 2]]) {
-        place('watchtower', Math.round(qx), Math.round(qy), si, false, 0);
-      }
-      for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r); x <= cx + r; x++) {
-        if (!inb(x, y)) continue;
-        const i = I(x, y);
-        if (!isWaterTile(i) && ground[i] !== Ground.Rock && !bmap[i]) {
-          if (hash2(x, y, 9) < 0.55 || Math.abs(x - cx) < r * 0.6 && Math.abs(y - cy) < r * 0.6) {
-            ground[i] = Ground.Concrete; tree[i] = Tree.None;
-          }
-        }
-      }
-    }
+    if (s.kind === 'town' || s.kind === 'village') lineSettlement(s, si);
+    else compound(s, si);
   });
 
-  // Fuel stations on main roads between settlements
+  // Fuel stations beside main roads, between settlements
   const mainRoads = roads.filter((r) => r.kind === 'main' && r.pts.length > 10);
-  for (let k = 0; k < 3 && mainRoads.length; k++) {
-    const r = mainRoads[(k * 3 + 1) % mainRoads.length];
-    const p = r.pts[Math.floor(r.pts.length * rng.range(0.35, 0.65))];
-    const tx = Math.floor(p.x / TILE), ty = Math.floor(p.y / TILE);
-    for (const [dx, dy] of [[2, -2], [-7, -2], [-2, 2], [-2, -6]]) {
-      const b = place('fuelStation', tx + dx, ty + dy, -1, false, 0);
-      if (b) {
-        const px = dx > 0 ? b.tx - 1 : dx < -2 ? b.tx + b.tw : b.tx + 2;
-        const py = dy > 0 ? b.ty - 1 : dy < -2 ? b.ty + b.th : b.ty + 2;
-        if (inb(px, py)) addPoi('fuelPump', px, py);
-        break;
-      }
-    }
+  for (let k = 0, made = 0; k < mainRoads.length * 3 && made < 3; k++) {
+    const r = mainRoads[(k * 5 + 1) % mainRoads.length];
+    const i0 = Math.floor(r.pts.length * rng.range(0.3, 0.7));
+    const p = r.pts[i0], q = r.pts[Math.min(r.pts.length - 1, i0 + 1)];
+    if (settlements.some((s) => Math.hypot(s.x - p.x, s.y - p.y) < s.r + 60)) continue;
+    if (pois.some((o) => o.kind === 'fuelPump' && Math.hypot(o.x - p.x, o.y - p.y) < 800)) continue;
+    const ang = Math.atan2(q.y - p.y, q.x - p.x);
+    const side = rng.chance(0.5) ? 1 : -1;
+    const nx = -Math.sin(ang) * side, ny = Math.cos(ang) * side;
+    const b = placeR('fuelStation', p.x + nx * 20, p.y + ny * 20, ang, -1, { groundKind: Ground.Concrete });
+    if (!b) continue;
+    patches.push({ kind: 'concrete', x: p.x + nx * 11, y: p.y + ny * 11, w: 34, d: 14, rot: ang });
+    addPoi('fuelPump', p.x + nx * 9 - Math.cos(ang) * 3, p.y + ny * 9 - Math.sin(ang) * 3);
+    addPoi('fuelPump', p.x + nx * 9 + Math.cos(ang) * 3, p.y + ny * 9 + Math.sin(ang) * 3);
+    made++;
   }
 
   // Scattered hunting stands at forest edges
-  for (let k = 0, tries = 0; k < 14 && tries < 4000; tries++) {
+  for (let k = 0, tries = 0; k < 16 && tries < 4000; tries++) {
     const x = rng.int(10, N - 10), y = rng.int(10, N - 10);
     if (ground[I(x, y)] !== Ground.Grass) continue;
     let forest = 0;
     for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) if (ground[I(x + ox, y + oy)] === Ground.Forest) forest++;
     if (forest < 12 || forest > 30) continue;
     if (settlements.some((s) => Math.hypot(s.x / TILE - x, s.y / TILE - y) < s.r / TILE + 20)) continue;
-    if (place('huntingStand', x, y, -1, false, 0)) k++;
+    if (placeR('huntingStand', (x + 0.5) * TILE, (y + 0.5) * TILE, rng.range(0, Math.PI), -1, { pad: 0.5 })) k++;
   }
 
-  // ---------- 7. Fields & tree lines ----------
+  // ---------- 7. Field patchwork (Voronoi), tree lines, dirt tracks ----------
   onProgress?.('Ploughing fields…');
-  for (const s of settlements) {
-    if (s.kind !== 'farm' && s.kind !== 'village') continue;
-    const count = s.kind === 'farm' ? 7 : 3;
-    for (let k = 0; k < count; k++) {
-      const a = rng.range(0, Math.PI * 2), d = rng.range(s.r * 0.8, s.r * 2.4) / TILE;
-      const fx = Math.round(s.x / TILE + Math.cos(a) * d), fy = Math.round(s.y / TILE + Math.sin(a) * d);
-      const fw = rng.int(25, 60), fh = rng.int(20, 45);
-      let bad = 0;
-      for (let y = fy; y < fy + fh; y += 3) for (let x = fx; x < fx + fw; x += 3) {
-        if (!inb(x, y)) { bad += 10; continue; }
-        const i = I(x, y);
-        if (isWaterTile(i) || ground[i] === Ground.Rock || bmap[i] || slopeAt(x, y) > 0.2) bad++;
-      }
-      if (bad > 10) continue;
-      for (let y = fy - 1; y <= fy + fh; y++) for (let x = fx - 1; x <= fx + fw; x++) {
-        if (!inb(x, y)) continue;
-        const i = I(x, y);
-        if (isWaterTile(i) || bmap[i] || road[i] || ground[i] === Ground.Rock || ground[i] === Ground.Yard) continue;
-        const edge = y === fy - 1 || y === fy + fh || x === fx - 1 || x === fx + fw;
-        if (edge) {
-          if (hash2(x, y, seed + 5) < 0.55) { tree[i] = hash2(x, y, seed + 6) < 0.7 ? Tree.Birch : Tree.Bush; ground[i] = Ground.Grass; }
-        } else {
-          ground[i] = Ground.Field;
-          tree[i] = Tree.None;
-        }
+  const fieldMap = new Uint16Array(N * N);
+  const fields: Field[] = [];
+  const seeds: { x: number; y: number }[] = [];
+  const farmland = settlements.filter((s) => s.kind === 'farm' || s.kind === 'village' || s.kind === 'town');
+  for (let t = 0; t < 9000 && seeds.length < 320; t++) {
+    const x = rng.int(4, N - 5), y = rng.int(4, N - 5);
+    const i = I(x, y);
+    if (ground[i] !== Ground.Grass || slopeAt(x, y) > 0.11 || coastD[i] < 70) continue;
+    const mx2 = x * TILE, my2 = y * TILE;
+    const near = farmland.some((s) => { const d = Math.hypot(s.x - mx2, s.y - my2); return d > s.r * 0.75 && d < (s.kind === 'farm' ? 1100 : s.kind === 'town' ? 650 : 700); });
+    if (!near) continue;
+    const spacing = rng.range(60, 120);
+    if (seeds.some((s) => Math.hypot(s.x - mx2, s.y - my2) < spacing)) continue;
+    let open = 0;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const qx = clamp(Math.round(x + Math.cos(a) * 9), 0, N - 1), qy = clamp(Math.round(y + Math.sin(a) * 9), 0, N - 1);
+      if (ground[I(qx, qy)] === Ground.Grass) open++;
+    }
+    if (open < 8) continue;
+    seeds.push({ x: mx2, y: my2 });
+    const crops: { w: number; v: Field['crop'] }[] = [
+      { w: 3, v: 'wheat' }, { w: 2, v: 'barley' }, { w: 3, v: 'green' }, { w: 2.5, v: 'ploughed' },
+      { w: 3, v: 'fallow' }, { w: 1.5, v: 'hay' }, { w: 1, v: 'potato' }, { w: 5, v: 'meadow' },
+    ];
+    // neighbouring fields share a rough orientation, like real collective-farm strips
+    const ang = (nS.noise(mx2 * 0.0006 + 7, my2 * 0.0006 + 3) + 1) * Math.PI + rng.range(-0.25, 0.25);
+    fields.push({ crop: rng.weighted(crops)!, angle: ang, tone: rng.next() });
+  }
+  // bucket the seeds for fast nearest lookups
+  const SB = 160;
+  const sBuckets = new Map<number, number[]>();
+  seeds.forEach((s, k) => {
+    const key = Math.floor(s.x / SB) * 1000 + Math.floor(s.y / SB);
+    if (!sBuckets.has(key)) sBuckets.set(key, []);
+    sBuckets.get(key)!.push(k);
+  });
+  const nW = new Noise2D(seed + 91);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = I(x, y);
+    if (ground[i] !== Ground.Grass || bmap[i] || road[i] || slopeAt(x, y) > 0.2) continue;
+    // domain warp gives wobbly, hand-drawn-looking field borders
+    const wx = x * TILE + nW.noise(x * 0.02, y * 0.02) * 18, wy = y * TILE + nW.noise(x * 0.02 + 50, y * 0.02) * 18;
+    const bx = Math.floor(wx / SB), by = Math.floor(wy / SB);
+    let best = -1, bd = 95, second = 1e9;
+    for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+      const list = sBuckets.get((bx + ox) * 1000 + by + oy);
+      if (!list) continue;
+      for (const k of list) {
+        const ddx = wx - seeds[k].x, ddy = wy - seeds[k].y;
+        if (ddx * ddx + ddy * ddy > 230 * 230) continue;
+        const fa = fields[k].angle;
+        const along = ddx * Math.cos(fa) + ddy * Math.sin(fa), across = -ddx * Math.sin(fa) + ddy * Math.cos(fa);
+        const d = Math.hypot(along / 2.6, across);
+        if (d < bd) { second = bd; bd = d; best = k; } else if (d < second) second = d;
       }
     }
+    if (best < 0) continue;
+    if (second - bd < 2.5) continue; // border strip
+    fieldMap[i] = best + 1;
+    ground[i] = Ground.Field;
+    tree[i] = Tree.None;
   }
+  // field borders: grass strips, some with tree lines
+  const treeline = fields.map(() => rng.chance(0.3));
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const i = I(x, y);
+    if (fieldMap[i] || ground[i] !== Ground.Grass || bmap[i] || road[i]) continue;
+    const nb = fieldMap[I(x + 1, y)] || fieldMap[I(x - 1, y)] || fieldMap[I(x, y + 1)] || fieldMap[I(x, y - 1)];
+    if (nb && treeline[nb - 1] && hash2(x, y, seed + 5) < 0.55) tree[i] = hash2(x, y, seed + 6) < 0.65 ? Tree.Birch : Tree.Bush;
+  }
+
+  // Dirt tracks across the farmland
+  const trackCost = (x: number, y: number) => {
+    const i = navTile(x, y);
+    if (ground[i] === Ground.Sea || ground[i] === Ground.Lake) return Infinity;
+    if (road[i]) return 0.4;
+    let c = 1 + slopeAt(x * NAV_CELL, y * NAV_CELL) * 12;
+    if (ground[i] === Ground.River) c += 40;
+    else if (ground[i] === Ground.Forest) c += 2.5;
+    else if (ground[i] === Ground.Rock) c += 20;
+    else if (bmap[i]) c += 50;
+    else if (fieldMap[i]) c += 0.4;
+    return c;
+  };
+  const tracks = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const p = nav.find(
+      Math.floor(from.x / TILE / NAV_CELL), Math.floor(from.y / TILE / NAV_CELL),
+      Math.floor(to.x / TILE / NAV_CELL), Math.floor(to.y / TILE / NAV_CELL), trackCost, 60000, 0.4,
+    );
+    if (!p || p.length < 4) return;
+    let pts = p.filter((_, k) => k % 2 === 0 || k === p.length - 1)
+      .map((i) => ({ x: ((i % NAV_GRID) + 0.5) * NAV_CELL * TILE + rng.range(-2, 2), y: (Math.floor(i / NAV_GRID) + 0.5) * NAV_CELL * TILE + rng.range(-2, 2) }));
+    pts = chaikin(chaikin(pts));
+    roads.push({ kind: 'dirt', pts });
+    markRoad(pts, 0.4);
+  };
+  for (const s of farmland) {
+    const n = s.kind === 'farm' ? 4 : 2;
+    for (let k = 0; k < n; k++) {
+      const cands = seeds.filter((q) => { const d = Math.hypot(q.x - s.x, q.y - s.y); return d > 250 && d < 900; });
+      if (!cands.length) break;
+      tracks(s, rng.pick(cands));
+    }
+  }
+
   // Tree lines along main roads in open land
   for (const r of roads) {
     if (r.kind !== 'main') continue;
@@ -574,11 +815,11 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
       const a = r.pts[k - 1], b = r.pts[k + 1];
       const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
       for (const side of [1, -1]) {
-        const px = r.pts[k].x + (-dy / len) * side * 10, py = r.pts[k].y + (dx / len) * side * 10;
+        const px = r.pts[k].x + (-dy / len) * side * 9, py = r.pts[k].y + (dx / len) * side * 9;
         const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
         if (!inb(tx, ty)) continue;
         const i = I(tx, ty);
-        if (ground[i] === Ground.Grass && !road[i] && !bmap[i] && hash2(tx, ty, seed + 8) < 0.5) tree[i] = Tree.Birch;
+        if ((ground[i] === Ground.Grass) && !road[i] && !bmap[i] && hash2(tx, ty, seed + 8) < 0.45) tree[i] = Tree.Birch;
       }
     }
   }
@@ -588,18 +829,19 @@ export function generateWorld(seed: number, onProgress?: (msg: string) => void):
     const r = rng.pick(roads);
     if (r.kind === 'street') continue;
     const p = rng.pick(r.pts);
-    const tx = Math.floor(p.x / TILE) + rng.pick([-2, 2]), ty = Math.floor(p.y / TILE) + rng.pick([-2, 2]);
-    if (!inb(tx, ty) || isWaterTile(I(tx, ty)) || road[I(tx, ty)] || bmap[I(tx, ty)]) continue;
-    if (pois.some((q) => Math.hypot(q.x - tx * TILE, q.y - ty * TILE) < 400)) continue;
-    addPoi('well', tx, ty);
-    k++;
+    const x = p.x + rng.pick([-8, 8]), y = p.y + rng.pick([-8, 8]);
+    if (pois.some((q) => Math.hypot(q.x - x, q.y - y) < 400)) continue;
+    if (addPoi('well', x, y)) k++;
   }
 
   // ---------- 8. Loot zones ----------
   onProgress?.('Painting loot zones…');
   const zones = defaultZoneGrid(ground, coastD, settlements, buildings);
 
-  return { seed, height, ground, tree, road, bmap, zones, zonesDefault: zones.slice(), buildings, pois, settlements, roads, fences };
+  return {
+    seed, height, ground, tree, road, bmap, zones, zonesDefault: zones.slice(), buildings, pois, settlements, roads, fences,
+    fieldMap, fields, patches,
+  };
 }
 
 export function defaultZoneGrid(
@@ -633,7 +875,7 @@ export function defaultZoneGrid(
     else if (s.kind === 'hunting') paint(s.x, s.y, 90, 'hunting');
   }
   for (const b of buildings) {
-    const cx = (b.tx + b.tw / 2) * TILE, cy = (b.ty + b.th / 2) * TILE;
+    const cx = b.x, cy = b.y;
     if (b.type === 'police') paint(cx, cy, 40, 'police');
     if (b.type === 'clinic') paint(cx, cy, 40, 'medical');
     if (b.type === 'fuelStation') paint(cx, cy, 40, 'industrial');

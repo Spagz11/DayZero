@@ -22,5 +22,5 @@ export const NIGHT_START_H = 22;
 
 export const SURVIVOR_COUNT = 14;
 
-export const SAVE_KEY = 'dayzero.save.v1';
+export const SAVE_KEY = 'dayzero.save.v2';
 export const ADMIN_KEY = 'dayzero.admin.v1';

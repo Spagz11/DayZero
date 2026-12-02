@@ -29,7 +29,9 @@ export type BuildingType =
   | 'warehouse' | 'factory' | 'garage'
   | 'barracks' | 'tent' | 'watchtower' | 'hq'
   | 'huntingStand' | 'huntingShack'
-  | 'fuelStation';
+  | 'fuelStation' | 'cowshed' | 'garageRow';
+
+export type RoofKind = 'gable' | 'flat' | 'shed' | 'tent' | 'dome' | 'none';
 
 export interface LootItem {
   id: string;
@@ -40,7 +42,18 @@ export interface LootItem {
 export interface Building {
   id: number;
   type: BuildingType;
-  /** tile rect */
+  /** centre (metres), footprint size (metres) along local axes, rotation (radians) */
+  x: number;
+  y: number;
+  w: number;
+  d: number;
+  rot: number;
+  /** wall height (metres) */
+  h: number;
+  roof: RoofKind;
+  /** palette variant */
+  style: number;
+  /** tile bounding box */
   tx: number;
   ty: number;
   tw: number;
@@ -80,6 +93,24 @@ export interface Road {
   pts: { x: number; y: number }[]; // metres
 }
 
+export type Crop = 'wheat' | 'barley' | 'green' | 'ploughed' | 'fallow' | 'hay' | 'potato' | 'meadow';
+
+export interface Field {
+  crop: Crop;
+  angle: number;
+  tone: number;
+}
+
+/** Rotated rectangle painted on the ground (gardens, yards, compounds). */
+export interface GroundPatch {
+  kind: 'garden' | 'concrete' | 'yard' | 'dirt';
+  x: number;
+  y: number;
+  w: number;
+  d: number;
+  rot: number;
+}
+
 export interface WorldData {
   seed: number;
   height: Float32Array;
@@ -94,4 +125,8 @@ export interface WorldData {
   settlements: Settlement[];
   roads: Road[];
   fences: { x1: number; y1: number; x2: number; y2: number }[];
+  /** per tile field index + 1 (0 = not a field) */
+  fieldMap: Uint16Array;
+  fields: Field[];
+  patches: GroundPatch[];
 }

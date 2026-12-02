@@ -20,6 +20,16 @@ html, body {
 }
 button { font: inherit; color: inherit; cursor: pointer; }
 canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+canvas#overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+#compass {
+  position: fixed; left: 12px; bottom: calc(14px + var(--safe-bottom)); width: 48px; height: 48px; border-radius: 50%;
+  background: var(--bg); border: 1px solid var(--line); padding: 0;
+}
+#compass b { position: absolute; top: 2px; left: 0; right: 0; font: 600 9px 'Oswald', sans-serif; color: var(--muted); }
+#compass-needle { position: absolute; inset: 0; display: block; }
+#compass-needle i { position: absolute; left: 50%; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; margin-left: -5px; }
+#compass-needle .n { top: 10px; border-bottom: 14px solid #c0473a; }
+#compass-needle .s { top: 24px; border-top: 14px solid #d8d2c0; }
 .hidden { display: none !important; }
 
 #hud-top {

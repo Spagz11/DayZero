@@ -61,7 +61,7 @@ interface Convo {
 const TYPE_VALUE: Record<string, number> = {
   house: 1.1, woodHouse: 1, apartment: 1.6, shop: 1.4, police: 2.4, clinic: 2.2, church: 0.7,
   shed: 0.6, barn: 0.8, silo: 0.3, tractorShed: 0.8, warehouse: 1.3, factory: 1.2, garage: 0.9,
-  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1,
+  barracks: 2.6, tent: 2, watchtower: 1.8, hq: 3, huntingStand: 1.2, huntingShack: 1.6, fuelStation: 1, cowshed: 0.8, garageRow: 1,
 };
 
 const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
@@ -91,7 +91,7 @@ export class Sim {
     this.world = world;
     this.admin = admin;
     for (const b of world.buildings) {
-      const k = this.gridKey((b.tx + b.tw / 2) * TILE, (b.ty + b.th / 2) * TILE);
+      const k = this.gridKey(b.x, b.y);
       if (!this.bGrid.has(k)) this.bGrid.set(k, []);
       this.bGrid.get(k)!.push(b.id);
     }
@@ -113,7 +113,7 @@ export class Sim {
       if (!ids) continue;
       for (const id of ids) {
         const b = this.world.buildings[id];
-        const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+        const bx = b.x, by = b.y;
         if (Math.hypot(bx - x, by - y) <= r) out.push(b);
       }
     }
@@ -330,7 +330,7 @@ export class Sim {
     for (const b of this.world.buildings) {
       if (b.loot.length > 0 || b.lastSearched < 0) continue;
       if (this.gameTime - b.lastSearched < minGame) continue;
-      if (this.survivors.some((s) => s.alive && Math.hypot(s.x - (b.tx + b.tw / 2) * TILE, s.y - (b.ty + b.th / 2) * TILE) < 120)) continue;
+      if (this.survivors.some((s) => s.alive && Math.hypot(s.x - b.x, s.y - b.y) < 120)) continue;
       spawnLoot(this.world, b, this.admin, this.rng, this.gameTime);
       b.doorOpen = false;
       b.lastSearched = -1;
@@ -495,7 +495,7 @@ export class Sim {
     for (const b of near) {
       if (s.mem.buildings[b.id] !== undefined) continue;
       if (checks++ > 10) break;
-      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      const bx = b.x, by = b.y;
       if (lineOfSight(w, s.x, s.y, eye, bx, by, 3) > 0.05) s.mem.buildings[b.id] = -1;
     }
     for (const p of w.pois) {
@@ -816,7 +816,7 @@ export class Sim {
       const last = s.mem.buildings[id];
       if (last >= 0 && this.gameTime - last < 3600 * 8) continue;
       const b = this.world.buildings[id];
-      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      const bx = b.x, by = b.y;
       const d = Math.hypot(bx - s.x, by - s.y);
       if (d > 450) continue;
       if (this.inAvoid(s, bx, by)) continue;
@@ -838,13 +838,13 @@ export class Sim {
     let best: Building | null = null, bd = 350;
     for (const b of this.buildingsNear(s.x, s.y, 350)) {
       if (s.mem.buildings[b.id] === undefined) continue;
-      if (b.type === 'huntingStand' || b.type === 'watchtower' || b.type === 'silo' || b.type === 'tent') continue;
-      const bx = (b.tx + b.tw / 2) * TILE, by = (b.ty + b.th / 2) * TILE;
+      if (b.type === 'huntingStand' || b.type === 'watchtower' || b.type === 'silo' || b.type === 'tent' || b.type === 'garageRow') continue;
+      const bx = b.x, by = b.y;
       const d = Math.hypot(bx - s.x, by - s.y) * (b.type === 'shed' || b.type === 'woodHouse' || b.type === 'huntingShack' ? 0.8 : 1);
       if (d < bd) { bd = d; best = b; }
     }
     if (best) {
-      const bx = (best.tx + best.tw / 2) * TILE, by = (best.ty + best.th / 2) * TILE;
+      const bx = best.x, by = best.y;
       return { x: bx, y: by, id: best.id, label: `Bedding down in ${aTypeLabel(best.type)}` };
     }
     return { x: s.x, y: s.y, id: -1, label: 'Sleeping rough under the trees' };
@@ -1018,7 +1018,7 @@ export class Sim {
         }
         if (!b.doorOpen) this.sounds.push({ x: s.x, y: s.y, r: 35, kind: 'door', src: s.id, at: this.now });
         b.doorOpen = true;
-        s.busyUntil = this.now + (3500 + b.tw * b.th * 300) * (s.traits.greed > 0.6 ? 1.2 : 1);
+        s.busyUntil = this.now + (3500 + Math.min(b.w * b.d, 600) * 18) * (s.traits.greed > 0.6 ? 1.2 : 1);
         s.busyLabel = `Searching ${typeLabel(b.type)}`;
         return;
       }
@@ -1389,7 +1389,7 @@ export function typeLabel(t: string) {
     clinic: 'clinic', church: 'church', shed: 'shed', barn: 'barn', silo: 'silo', tractorShed: 'tractor shed',
     warehouse: 'warehouse', factory: 'factory', garage: 'garage', barracks: 'barracks', tent: 'military tent',
     watchtower: 'watchtower', hq: 'headquarters', huntingStand: 'hunting stand', huntingShack: 'hunting shack',
-    fuelStation: 'fuel station',
+    fuelStation: 'fuel station', cowshed: 'cowshed', garageRow: 'row of garages',
   } as Record<string, string>)[t] ?? t;
 }
 

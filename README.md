@@ -8,11 +8,23 @@ in a persistent world.
 
 ## Controls
 - **Drag** to pan, **pinch** (or mouse wheel) to zoom.
+- **Twist two fingers** to rotate, **drag two fingers up/down** to tilt (mouse: right-drag or shift-drag).
+- **Compass** (bottom-left): tap for north-up, double-tap for a straight-down view.
 - **Tap a survivor** to follow them and see their condition, thoughts, inventory, relationships and memories.
 - **Survivors** lists everyone; **Log** is the admin log of every conversation, event, loot find and death.
 - **1× / 2× / 4× / 8×** changes simulation speed.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
+
+## Version 2 (3D)
+- Real-time 3D (three.js): a baked aerial ground texture (muted strip fields, meadows, dark forest canopy,
+  gardens, yards), real hills, textured buildings (plaster, timber, concrete panel blocks, corrugated metal;
+  tiled, corrugated and flat roofs), churches with domes, silos, watchtowers, fences, 3D trees.
+- A sun that moves across the sky (east → south → west) with real shadows; low golden light at dawn/dusk,
+  moonlight with phases at night, flashlight spotlights, fog, rain and lightning.
+- Organic towns grown along winding streets, collective-farm compounds, industrial and military compounds,
+  field patchwork and dirt tracks.
+- Canopy cut-away around the survivor you follow.
 
 ## Version 1 (Stage 1 prototype)
 - ~4 × 4 km generated slice of Kostrova Oblast: coast, rivers, lakes, hills, cliffs, birch/pine/spruce/oak forests,
