@@ -2,7 +2,7 @@
 // Nothing here forces two survivors to interact. Every interaction starts because a
 // survivor noticed someone (sight / hearing) and chose to do something about it.
 
-import { MAP_TILES, NAV_CELL, NAV_GRID, SURVIVOR_COUNT, TILE, TIME_SCALE } from '../config';
+import { MAP_METERS, MAP_TILES, NAV_CELL, NAV_GRID, SURVIVOR_COUNT, TILE, TIME_SCALE } from '../config';
 import { ITEM_BY_ID, itemName } from '../loot/items';
 import { spawnLoot } from '../loot/spawn';
 import type { AdminConfig } from '../loot/zones';
@@ -76,6 +76,13 @@ const TYPE_VALUE: Record<string, number> = {
 };
 
 const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
+/** clothing: [insulation, rain protection] */
+const CLOTHES: Record<string, [number, number]> = {
+  hoodie: [1, 0], raincoat: [0.8, 0.85], workjacket: [1.4, 0.3], wellies: [0.3, 0.1], camojacket: [1.8, 0.4],
+  gorka: [2.4, 0.6], helmet: [0.2, 0], policevest: [0.3, 0], platecarrier: [0.3, 0],
+};
+export interface Crash { id: number; x: number; y: number; t: number; heading: number; loot: LootItem[] }
+export interface Fire { x: number; y: number; until: number; owner: number }
 const GUNS_BY_CAL: Record<string, string[]> = { ammo9: ['makarov'], ammo12: ['shotgun'], ammo762: ['mosin', 'sks', 'akm', 'svd'] };
 
 export class Sim {
@@ -106,6 +113,10 @@ export class Sim {
   shots: { x1: number; y1: number; x2: number; y2: number; at: number; hit: boolean }[] = [];
   /** blood on the ground */
   blood: { x: number; y: number; at: number }[] = [];
+  fires: Fire[] = [];
+  crashes: Crash[] = [];
+  nextCrashAt = 3600 * 2;
+  private nextCrash = 1;
   onLog?: (e: LogEntry) => void;
 
   constructor(world: WorldData, admin: AdminConfig) {
@@ -180,7 +191,7 @@ export class Sim {
         convo: 0, lives: 1, lifeStart: this.gameTime, totalTime: 0, light: false,
         nextThink: this.rng.range(0, 2000), nextPerceive: this.rng.range(0, 500), stuck: 0, lastX: 0, lastY: 0, needPath: false,
         fear: 0.25, morale: 0.55, ambition: null, group: 0, grudges: [], betrayedBy: -1, nextAmbitionCheck: this.rng.range(3000, 15000),
-        bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0,
+        bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0, warmth: 60, wet: 0,
       };
       this.placeAtSpawn(s);
       // stagger starting needs so they don't all behave identically
@@ -190,6 +201,7 @@ export class Sim {
       this.survivors.push(s);
     }
     this.addLog('system', [], `${count} survivors have washed up on the coast of Kostrova Oblast.`);
+    this.nextCrashAt = this.gameTime + 3600 * this.rng.range(2, 5);
   }
 
   private placeAtSpawn(s: Survivor) {
@@ -324,6 +336,8 @@ export class Sim {
     this.gameTime += dtGame;
     updateWeather(this.weather, dtGame, this.rng);
     this.horde.update(dt);
+    this.maybeCrash();
+    if (this.fires.length && this.fires[0].until < this.gameTime) this.fires = this.fires.filter((f) => f.until > this.gameTime);
     if (this.shots.length && this.now - this.shots[0].at > 400) this.shots = this.shots.filter((x) => this.now - x.at < 400);
 
     this.sounds = this.sounds.filter((x) => this.now - x.at < 600);
@@ -376,6 +390,7 @@ export class Sim {
   private vitals(s: Survivor, dt: number) {
     const exert = s.pace === 'sprint' ? 2.2 : s.pace === 'jog' ? 1.4 : 1;
     const rain = this.weather.rain;
+    this.thermal(s, dt);
     s.water -= dt * (100 / (45 * 60)) * exert;
     s.food -= dt * (100 / (75 * 60)) * (1 + (exert - 1) * 0.5) * (1 + rain * 0.2);
     if (s.busyLabel === 'Sleeping' && this.now < s.busyUntil) s.energy += dt * 0.14;
@@ -501,7 +516,7 @@ export class Sim {
       const d = Math.hypot(o.x - s.x, o.y - s.y);
       const prev = s.aware[o.id] ?? 0;
       let gain = 0;
-      const lit = o.light && dark > 0.3;
+      const lit = (o.light || !!this.nearFire(o.x, o.y, 5)) && dark > 0.3;
       const r = lit ? Math.max(range, 320) : range;
       if (d < r) {
         const ang = Math.atan2(o.y - s.y, o.x - s.x);
@@ -797,7 +812,7 @@ export class Sim {
       }
       return;
     }
-    const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody', 'holdup'].includes(g.kind);
+    const reactive = g && ['approach', 'hide', 'avoid', 'follow', 'investigate', 'lootBody', 'holdup', 'crash'].includes(g.kind);
     if (reactive && g!.until && this.now > g!.until) s.goal = null;
     else if (reactive && !(s.water < 10 && this.count(s, 'drink') === 0)) {
       this.updateReactive(s);
@@ -834,6 +849,11 @@ export class Sim {
     }
     // Travel to another place
     const dest = g?.kind === 'travel' && g.target !== undefined ? { x: g.x, y: g.y, i: g.target, label: g.label } : this.chooseDestination(s);
+    // planning ahead: fill up before a long walk if there is no water to carry
+    if (dest && Math.hypot(dest.x - s.x, dest.y - s.y) > 1800 && s.water < 85 && this.count(s, 'drink') === 0 && !cands.some((c) => c.kind === 'water')) {
+      const src = this.nearestWater(s);
+      if (src && Math.hypot(src.x - s.x, src.y - s.y) < 500) cands.push(mk('water', src.x, src.y, 'Filling up before the long walk', 0.85, src.id));
+    }
     if (dest) {
       const score = 0.4 + (lt ? 0 : 0.3) + (drinks === 0 && !cands.some((c) => c.kind === 'water') ? thirst * 1.2 : 0);
       cands.push(mk('travel', dest.x, dest.y, dest.label, score, dest.i));
@@ -945,6 +965,7 @@ export class Sim {
       }
       case 'avoid':
       case 'investigate':
+      case 'crash':
       case 'lootBody':
         if (!s.path.length && !s.needPath && Math.hypot(g.x - s.x, g.y - s.y) < 6) s.goal = null;
         break;
@@ -952,6 +973,12 @@ export class Sim {
   }
 
   private consume(s: Survivor) {
+    const cold = s.warmth < 38 || (s.warmth < 46 && this.dark > 0.6) || (s.wet > 0.55 && this.dark > 0.4);
+    if (cold && !this.nearFire(s.x, s.y, 8) && !this.chasers(s).length && !s.combat) {
+      const strangers = this.survivors.some((o) => o !== s && o.alive && (s.aware[o.id] ?? 0) >= 1 && (!s.group || o.group !== s.group));
+      const risk = this.dark > 0.5 ? s.traits.caution : 0;
+      if (!strangers && (risk < 0.75 || s.warmth < 22) && this.lightFire(s)) return;
+    }
     if (s.bleeding > 0 && !this.chasers(s).length) {
       const it = s.inv.find((i) => i.id === 'bandage') ?? s.inv.find((i) => i.id === 'rag');
       if (it) {
@@ -1035,7 +1062,12 @@ export class Sim {
 
   private nearestWater(s: Survivor) {
     let best: { x: number; y: number; id: number; label: string } | null = null, bd = Infinity;
-    for (const id of s.mem.water) {
+    // like a player who knows the map: every village has a pump, even ones not seen yet this life
+    const thirsty = s.water < 50 && this.count(s, 'drink') === 0;
+    const known = thirsty
+      ? [...new Set([...s.mem.water, ...this.world.pois.filter((p) => p.kind !== 'fuelPump' && Math.hypot(p.x - s.x, p.y - s.y) < 2500).map((p) => p.id)])]
+      : s.mem.water;
+    for (const id of known) {
       const p = this.world.pois[id];
       const d = Math.hypot(p.x - s.x, p.y - s.y) * (this.inAvoid(s, p.x, p.y) ? 3 : 1);
       if (d < bd) { bd = d; best = { x: p.x, y: p.y, id: 1000 + id, label: `Going to the ${p.kind === 'well' ? 'well' : 'water pump'} in ${this.placeName(p.x, p.y)}` }; }
@@ -1075,6 +1107,8 @@ export class Sim {
   }
 
   private nearestShelter(s: Survivor) {
+    const fire = this.fires.find((f) => f.owner === s.id && f.until > this.gameTime + 1800 && Math.hypot(f.x - s.x, f.y - s.y) < 40);
+    if (fire) return { x: fire.x + 1.5, y: fire.y + 1, id: -1, label: 'Sleeping by the campfire' };
     let best: Building | null = null, bd = 350;
     for (const b of this.buildingsNear(s.x, s.y, 350)) {
       if (s.mem.buildings[b.id] === undefined) continue;
@@ -1338,6 +1372,18 @@ export class Sim {
         this.think(s, thought(this.rng, 'rest'));
         return;
       }
+      case 'crash': {
+        const c = this.crashes.find((x) => x.id === g.target);
+        if (c && c.loot.length) {
+          const taken = this.takeItems(s, c.loot);
+          if (taken.length) {
+            this.addLog('loot', [s.id], `${s.first} picks through the helicopter wreck: ${taken.map(itemName).join(', ')}.`);
+            this.think(s, 'Military gear. This was worth it.');
+          }
+        } else this.think(s, 'Someone got here first.');
+        s.goal = null;
+        return;
+      }
       case 'lootBody': {
         const b = this.bodies.find((x) => x.id === g.target);
         if (b && b.inv.length) {
@@ -1435,7 +1481,10 @@ export class Sim {
         case 'medical': return s.bleeding > 0 || (id === 'antibiotics' && s.infection > 0) ? 12 : this.count(s, 'medical') < 4 ? 6 : 0;
         case 'weapon': return s.inv.some((i) => ITEM_BY_ID[i.id]?.cat === 'weapon') ? 2 + d.rarity : 9 + T.bravery * 2 - (s.archetype === 'Good Samaritan' ? 4 : 0);
         case 'ammo': return s.inv.some((i) => GUNS_BY_CAL[id]?.includes(i.id)) ? ((s.ammo[id] ?? 0) < 60 ? 9 : 1) : (s.inv.filter((i) => i.id === id).length < 2 ? 2 + T.greed : 0);
-        case 'clothing': return s.inv.some((i) => i.id === id) ? 0 : s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === 'clothing').length < 2 ? 5 + d.rarity : 1;
+        case 'clothing':
+          if (s.warmth < 50 && (CLOTHES[id]?.[0] ?? 0) > Math.max(0, ...s.inv.map((i) => CLOTHES[i.id]?.[0] ?? 0))) return 9;
+          if (this.weather.rain > 0.3 && (CLOTHES[id]?.[1] ?? 0) > 0.5 && !s.inv.some((i) => (CLOTHES[i.id]?.[1] ?? 0) > 0.5)) return 8;
+          return s.inv.some((i) => i.id === id) ? 0 : s.inv.filter((i) => ITEM_BY_ID[i.id]?.cat === 'clothing').length < 2 ? 5 + d.rarity : 1;
         case 'tool':
           if (d.opener && !s.inv.some((i) => ITEM_BY_ID[i.id]?.opener)) return 8;
           if (d.light && !s.inv.some((i) => ITEM_BY_ID[i.id]?.light)) return 7;
@@ -1691,12 +1740,123 @@ export class Sim {
     if (s.goal?.kind === 'talk') s.goal = null;
   }
 
+  // ================================================================ Stage 5: cold, wet, fire, events
+
+  /** Outside air temperature (°C) here and now. */
+  airTemp(x: number, y: number) {
+    const w = this.weather;
+    const h = heightAt(this.world, x, y);
+    const hour = ((this.gameTime % 86400) + 86400) % 86400 / 3600;
+    const daily = Math.cos(((hour - 15) / 24) * Math.PI * 2); // warmest mid-afternoon
+    return 11 + daily * 5 - w.rain * 4 - w.wind * 3 - w.cloud * 1.5 - h / 70;
+  }
+
+  private insulation(s: Survivor) {
+    let ins = 0, rainproof = 0;
+    for (const it of s.inv) {
+      const v = CLOTHES[it.id];
+      if (v) { ins += v[0]; rainproof = Math.max(rainproof, v[1]); }
+    }
+    return { ins: Math.min(ins, 5), rainproof };
+  }
+
+  private indoors(s: Survivor) {
+    return this.world.bmap[tileIndexAt(s.x, s.y)] > 0;
+  }
+
+  nearFire(x: number, y: number, r = 6) {
+    return this.fires.find((f) => Math.hypot(f.x - x, f.y - y) < r && f.until > this.gameTime) ?? null;
+  }
+
+  private thermal(s: Survivor, dt: number) {
+    const air = this.airTemp(s.x, s.y);
+    const { ins, rainproof } = this.insulation(s);
+    const inside = this.indoors(s);
+    const fire = this.nearFire(s.x, s.y);
+    const rain = this.weather.rain;
+    // wetness: rain soaks you unless you're under a roof or in rain gear; fire and shelter dry you
+    if (rain > 0.05 && !inside) s.wet = Math.min(1, s.wet + dt * rain * 0.004 * (1 - rainproof));
+    if (this.world.ground[tileIndexAt(s.x, s.y)] === Ground.River) s.wet = Math.min(1, s.wet + dt * 0.05);
+    s.wet = Math.max(0, s.wet - dt * (fire ? 0.01 : inside ? 0.002 : rain < 0.05 ? 0.0008 : 0));
+    const exertion = s.pace === 'sprint' ? 6 : s.pace === 'jog' ? 4 : s.pace === 'walk' ? 1.5 : 0;
+    const feels = air + ins * 3.2 + exertion + (inside ? 5 : 0) + (fire ? 14 : 0) - s.wet * 9 + (s.busyLabel === 'Sleeping' ? -2 : 0);
+    // body warmth (0 hypothermic .. 100 hot); comfortable around 60
+    const target = clamp(40 + feels * 2.2, 0, 100);
+    s.warmth += (target - s.warmth) * dt * 0.004;
+    s.warmth = clamp(s.warmth, 0, 100);
+    if (s.warmth < 20) {
+      s.health -= dt * (20 - s.warmth) * 0.004;
+      s.energy -= dt * 0.01;
+      if (this.rng.chance(dt * 0.008)) this.think(s, s.wet > 0.5 ? 'Soaked and freezing. I need a fire.' : 'So cold… can\'t feel my fingers.');
+    }
+  }
+
+  /** Light a campfire: warmth, drying, cooking light, and a beacon others can see at night. */
+  private lightFire(s: Survivor) {
+    const m = s.inv.find((i) => i.id === 'matches' || i.id === 'flare');
+    if (!m) return false;
+    if (m.id === 'flare' || this.rng.chance(0.25)) s.inv.splice(s.inv.indexOf(m), 1);
+    this.fires.push({ x: s.x + Math.cos(s.heading) * 1.2, y: s.y + Math.sin(s.heading) * 1.2, until: this.gameTime + 3600 * 2.5, owner: s.id });
+    if (this.fires.length > 60) this.fires.shift();
+    s.busyUntil = this.now + 6000;
+    s.busyLabel = 'Lighting a campfire';
+    this.think(s, this.dark > 0.5 ? 'A small fire. Worth the risk to stay warm.' : 'Get a fire going and dry off.');
+    this.addLog('event', [s.id], `${s.first} lights a campfire near ${this.placeName(s.x, s.y)}.`);
+    return true;
+  }
+
+  /** Random helicopter crashes: smoke and noise for kilometres, military loot, infected soldiers. */
+  private maybeCrash() {
+    if (this.gameTime < this.nextCrashAt) return;
+    this.nextCrashAt = this.gameTime + 3600 * this.rng.range(3, 7);
+    const S = MAP_METERS;
+    for (let k = 0; k < 60; k++) {
+      // mostly over the wilder north and west
+      const x = this.rng.range(S * 0.05, S * 0.85), y = this.rng.range(S * 0.05, S * 0.8);
+      const g = this.world.ground[tileIndexAt(x, y)];
+      if (g !== Ground.Grass && g !== Ground.Field) continue;
+      if (this.world.tree[tileIndexAt(x, y)]) continue;
+      if (this.world.bmap[tileIndexAt(x, y)]) continue;
+      const loot: LootItem[] = [];
+      const pool = ['akm', 'svd', 'sks', 'ammo762', 'ammo762', 'ammo762', 'helmet', 'platecarrier', 'gorka', 'milpack', 'mre', 'mre', 'morphine', 'saline', 'antibiotics', 'binoculars', 'radio', 'compass'];
+      for (let n = this.rng.int(5, 9); n > 0; n--) loot.push({ id: this.rng.pick(pool), cond: this.rng.range(0.4, 1) });
+      const c: Crash = { id: this.nextCrash++, x, y, t: this.gameTime, heading: this.rng.range(0, Math.PI * 2), loot };
+      this.crashes.push(c);
+      if (this.crashes.length > 6) this.crashes.shift();
+      this.fires.push({ x: x + 3, y, until: this.gameTime + 3600 * 3, owner: -1 });
+      this.horde.spawnAt(x, y, 6, 1);
+      this.horde.hear(x, y, 600);
+      this.addLog('system', [], `A military helicopter has crashed near ${this.placeName(x, y)}. Black smoke rises over the trees.`);
+      for (const s of this.survivors) {
+        if (!s.alive) continue;
+        const d = Math.hypot(s.x - x, s.y - y);
+        if (d > 5500) continue;
+        s.mem.beliefs.push({ kind: 'heard', x, y, t: this.gameTime, what: 'helicopter crash' });
+        this.reactToCrash(s, c, d);
+      }
+      return;
+    }
+  }
+
+  private reactToCrash(s: Survivor, c: Crash, d: number) {
+    if (s.combat || s.convo || s.goal?.kind === 'flee') return;
+    const T = s.traits;
+    this.think(s, d < 1200 ? `A helicopter just came down, ${compassWord(s.x, s.y, c.x, c.y)}!` : 'Was that… a crash? Smoke on the horizon.');
+    const want = T.greed * 0.5 + T.bravery * 0.4 + (this.hasGun(s) ? 0.3 : -0.2) + (s.ambition?.kind === 'gearUp' || s.ambition?.kind === 'military' ? 0.25 : 0) - d / 7000 + this.rng.range(0, 0.3);
+    if (want > 0.6) {
+      this.setGoal(s, 'crash', c.x, c.y, 'Heading for the helicopter crash', 1.3, c.id, this.now + 600000);
+      this.addLog('event', [s.id], `${s.first} heads for the helicopter crash.`);
+    } else if (T.caution > 0.6) {
+      s.mem.avoid.push({ x: c.x, y: c.y, r: 500, until: this.gameTime + 3600 * 6, why: 'the crash site will draw a crowd' });
+    }
+  }
+
   // ================================================================ Stage 3: combat, injuries, the infected
 
   zombieHit(z: Zombie, s: Survivor) {
     if (!s.alive) return;
     if (this.rng.chance(0.45)) return; // swing missed
-    const dmg = this.rng.range(4, 9);
+    const dmg = this.rng.range(3, 8);
     this.hurt(s, dmg, 'the infected', -2, { bleed: this.rng.chance(0.18) ? this.rng.range(0.1, 0.3) : 0, infect: this.rng.chance(0.05) });
     if (s.alive && s.goal?.kind !== 'fight' && s.goal?.kind !== 'flee') this.reactToZombies(s, this.chasers(s));
   }
@@ -2416,6 +2576,9 @@ export class Sim {
       log: this.log.slice(-600),
       nextBody: this.nextBody,
       groups: [...this.groups.values()],
+      fires: this.fires,
+      crashes: this.crashes,
+      nextCrashAt: this.nextCrashAt,
       nextGroup: this.nextGroup,
       savedAt: Date.now(),
     };
@@ -2439,7 +2602,11 @@ export class Sim {
     this.nextBody = data.nextBody;
     this.groups = new Map((data.groups ?? []).map((g) => [g.id, g]));
     this.nextGroup = data.nextGroup ?? 1;
+    this.fires = data.fires ?? [];
+    this.crashes = data.crashes ?? [];
+    this.nextCrashAt = data.nextCrashAt ?? this.gameTime + 3600 * 2;
     for (const s of this.survivors) {
+      s.warmth ??= 60; s.wet ??= 0;
       s.bleeding ??= 0; s.infection ??= 0; s.ammo ??= {}; s.kills ??= { z: 0, s: 0 }; s.combat = null; s.lastHurtBy ??= -1; s.lastHurtAt = 0;
       if (s.goal?.kind === 'fight') s.goal = null;
       s.fear ??= 0.25; s.morale ??= 0.5; s.ambition ??= null; s.group ??= 0; s.grudges ??= []; s.betrayedBy ??= -1; s.nextAmbitionCheck = 0;

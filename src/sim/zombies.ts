@@ -57,7 +57,7 @@ export class Horde {
     const r = new Rng(seed + 9090);
     // spawn homes: inside settlements, weighted by size, plus a few drifting in the countryside
     w.settlements.forEach((s) => {
-      const n = ({ city: 110, town: 34, village: 11, industrial: 26, military: 34, airfield: 40, farm: 7, hunting: 1, castle: 4, radio: 8, wreck: 10 } as Record<string, number>)[s.kind] ?? 4;
+      const n = ({ city: 80, town: 26, village: 8, industrial: 20, military: 28, airfield: 30, farm: 5, hunting: 1, castle: 3, radio: 6, wreck: 8 } as Record<string, number>)[s.kind] ?? 4;
       const style = s.kind === 'military' || s.kind === 'airfield' || s.kind === 'radio' ? 1 : s.kind === 'industrial' || s.kind === 'wreck' ? 2 : s.kind === 'farm' ? 3 : 0;
       for (let k = 0, t = 0; k < n && t < n * 10; t++) {
         const a = r.range(0, Math.PI * 2), d = r.range(0, s.r * 0.9);
@@ -97,6 +97,14 @@ export class Horde {
       state: 'idle', target: -1, tx: h.x, ty: h.y, health: 60, homeX: h.x, homeY: h.y, style: h.style,
       aware: {}, nextThink: r.range(0, 2000), attackAt: 0, stateUntil: 0, lastSeenAt: 0, deadAt: 0, near: 1e9, speed: 0,
     };
+  }
+
+  /** Extra infected (e.g. soldiers around a helicopter crash). */
+  spawnAt(x: number, y: number, n: number, style: number) {
+    for (let k = 0; k < n; k++) {
+      const z = this.make({ x: x + this.host.rng.range(-20, 20), y: y + this.host.rng.range(-20, 20), style });
+      this.zombies.push(z);
+    }
   }
 
   alive() {

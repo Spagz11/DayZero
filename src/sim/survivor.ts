@@ -76,7 +76,7 @@ export type GoalKind =
   | 'travel' | 'loot' | 'water' | 'rest' | 'approach' | 'talk' | 'avoid' | 'hide' | 'follow'
   | 'investigate' | 'lootBody' | 'wander' | 'idle'
   | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt'
-  | 'fight' | 'flee';
+  | 'fight' | 'flee' | 'crash';
 
 export interface Combat {
   target: number; // survivor id or zombie id
@@ -176,6 +176,9 @@ export interface Survivor {
   combat: Combat | null;
   lastHurtBy: number; // survivor id, -2 infected, -1 none
   lastHurtAt: number; // real ms
+  // ---- Stage 5
+  warmth: number; // 0 hypothermic .. 100 hot
+  wet: number; // 0..1
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {

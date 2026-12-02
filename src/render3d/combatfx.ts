@@ -22,6 +22,10 @@ export class CombatFX {
   private tracers: THREE.LineSegments;
   private flashes: THREE.InstancedMesh;
   private blood: THREE.InstancedMesh;
+  private flames: THREE.InstancedMesh;
+  private smoke: THREE.InstancedMesh;
+  private fireLights: THREE.PointLight[] = [];
+  private wrecks = new Map<number, THREE.Group>();
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private q2 = new THREE.Quaternion();
@@ -60,6 +64,19 @@ export class CombatFX {
     this.blood.frustumCulled = false;
     this.blood.receiveShadow = true;
     this.group.add(this.blood);
+    this.flames = new THREE.InstancedMesh(new THREE.ConeGeometry(0.35, 0.9, 6).translate(0, 0.45, 0), new THREE.MeshBasicMaterial({ color: 0xffa040 }), 80);
+    this.flames.count = 0;
+    this.flames.frustumCulled = false;
+    this.group.add(this.flames);
+    this.smoke = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0x55524c, transparent: true, opacity: 0.55, depthWrite: false }), 400);
+    this.smoke.count = 0;
+    this.smoke.frustumCulled = false;
+    this.group.add(this.smoke);
+    for (let k = 0; k < 4; k++) {
+      const l = new THREE.PointLight(0xff9a40, 0, 28, 1.6);
+      this.fireLights.push(l);
+      this.group.add(l);
+    }
   }
 
   update(near: boolean, t: number) {
@@ -134,5 +151,64 @@ export class CombatFX {
     }
     this.blood.count = bn;
     this.blood.instanceMatrix.needsUpdate = true;
+
+    // ---- campfires: flickering flames, light at night, a thin smoke trail
+    let fn = 0, sn = 0;
+    const fires = sim.fires.filter((f) => f.until > sim.gameTime);
+    for (const f of fires) {
+      const gy = this.ground(f.x, f.y);
+      const crash = f.owner < 0;
+      if (fn < 80) {
+        const fl = 0.8 + Math.sin(t * 13 + f.x) * 0.15 + Math.sin(t * 7.3 + f.y) * 0.1;
+        this.m.makeScale(crash ? 3 : 1, fl * (crash ? 3 : 1), crash ? 3 : 1);
+        this.m.setPosition(f.x, gy, f.y);
+        this.flames.setMatrixAt(fn++, this.m);
+      }
+      const puffs = crash ? 40 : 8;
+      for (let k = 0; k < puffs && sn < 400; k++) {
+        const life = ((t * (crash ? 0.12 : 0.25) + k / puffs) % 1);
+        const rise = life * (crash ? 90 : 14);
+        const drift = life * (crash ? 30 : 4);
+        const sz = (crash ? 3 : 0.5) + life * (crash ? 9 : 2.2);
+        this.m.makeScale(sz, sz, sz);
+        this.m.setPosition(f.x + drift + Math.sin(k * 1.7) * sz * 0.3, gy + 1 + rise, f.y + Math.cos(k * 2.3) * sz * 0.3);
+        this.smoke.setMatrixAt(sn++, this.m);
+      }
+    }
+    this.flames.count = fn;
+    this.flames.instanceMatrix.needsUpdate = true;
+    this.smoke.count = sn;
+    this.smoke.instanceMatrix.needsUpdate = true;
+    const dark = sim.dark;
+    fires.sort((a, b) => a.owner - b.owner);
+    this.fireLights.forEach((l, k) => {
+      const f = fires[k];
+      if (!f || dark < 0.2) { l.intensity = 0; return; }
+      l.position.set(f.x, this.ground(f.x, f.y) + 1.2, f.y);
+      l.intensity = (f.owner < 0 ? 160 : 75) * dark * (0.85 + Math.sin(t * 11 + k) * 0.15);
+      l.distance = f.owner < 0 ? 60 : 26;
+    });
+
+    // ---- helicopter wrecks
+    for (const c of sim.crashes) {
+      if (this.wrecks.has(c.id)) continue;
+      const g = new THREE.Group();
+      const olive = new THREE.MeshLambertMaterial({ color: 0x3e4630 }), black = new THREE.MeshLambertMaterial({ color: 0x1e1e1c });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(11, 3, 3.2), olive); body.position.y = 1.4; body.rotation.z = 0.12;
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(9, 0.9, 0.9), olive); tail.position.set(-9, 2, 1.5); tail.rotation.y = 0.5;
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 2.4, 0.3), olive); fin.position.set(-13, 3, 3.3);
+      const glass = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.6, 2.6), black); glass.position.set(5.8, 2, 0);
+      for (let k = 0; k < 3; k++) {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(8, 0.1, 0.5), black);
+        blade.position.set(-1 + k * 3, 0.2, (k - 1) * 4); blade.rotation.y = k * 1.3;
+        g.add(blade);
+      }
+      for (const m of [body, tail, fin, glass]) { m.castShadow = true; g.add(m); }
+      g.position.set(c.x, this.ground(c.x, c.y), c.y);
+      g.rotation.y = c.heading;
+      this.group.add(g);
+      this.wrecks.set(c.id, g);
+    }
+    for (const [id, g] of this.wrecks) if (!sim.crashes.some((c) => c.id === id)) { this.group.remove(g); this.wrecks.delete(id); }
   }
 }

@@ -119,6 +119,8 @@ export class UI {
       s.bleeding > 0 ? `<span class="tag bad">Bleeding${s.bleeding > 0.6 ? ' heavily' : ''}</span>` : '',
       s.infection > 0 ? `<span class="tag bad">Infected (${Math.round(s.infection * 100)}%)</span>` : '',
       s.combat ? `<span class="tag bad">In combat</span>` : '',
+      s.warmth < 25 ? `<span class="tag bad">Freezing</span>` : s.warmth < 40 ? `<span class="tag">Cold</span>` : '',
+      s.wet > 0.6 ? `<span class="tag">Soaked</span>` : '',
       s.health < 40 ? `<span class="tag bad">Badly hurt</span>` : '',
     ].join('');
     const invHtml = [...inv.entries()]
@@ -161,6 +163,7 @@ export class UI {
       ${group}
       <div class="section"><h4>Condition</h4><div class="bars">
         ${bar('Health', s.health, '#b3412f')}${bar('Water', s.water, '#5a86a8')}${bar('Food', s.food, '#b08a3e')}${bar('Energy', s.energy, '#7f9a52')}
+        ${bar('Warmth', s.warmth, s.warmth < 30 ? '#6aa8d8' : '#d88a4a')}${bar('Wet', s.wet * 100, '#5a86a8')}
         ${bar('Fear', s.fear * 100, '#8a6aa8')}${bar('Morale', s.morale * 100, '#c8a24a')}
       </div><div class="sub" style="margin-top:6px">Alive for ${alive} · ${s.pace} · ${s.light ? 'flashlight on' : 'no light'}</div></div>
       <div class="section"><h4>Armed with</h4><div class="tags">${armed}</div>

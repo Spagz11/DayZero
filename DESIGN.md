@@ -281,8 +281,8 @@ Each stage ends with something you can open on your phone and watch.
    **Loot zones** with colour-gradient overlay, zone-based loot spawning, and the **hidden admin panel** to edit what spawns where.
 2. ✅ **The brain.** *(done: aims & plans, terrain tactics, hold-ups, groups, betrayal, revenge, fear & morale)* Beliefs, memory, personality, utility + planning, reading people, terrain tactics, dialogue & log.
 3. ✅ **Zombies & combat.** *(done: infected with sight/hearing/chase, melee & guns, ammo, bleeding, infection, firefights, hold-up escalation, group backup, gunshot reactions)* Infected AI, weapons, injuries, fights between survivors.
-4. **Full Kostrova Oblast.** 20 × 20 km map, all landmarks, LOD simulation, offline catch-up, PWA install.
-5. **Deep survival & events.** Full medical/sickness/clothing systems, generators & fuel, heli crashes, respawn learning, groups.
+4. ✅ **Full Kostrova Oblast.** 20 × 20 km map, all landmarks, LOD simulation, offline catch-up, PWA install.
+5. ✅ (mostly) **Deep survival & events.** *(done: cold/wet/clothing, campfires, heli crashes, trip planning. Still to do: cooking, sickness from dirty water, generators & fuel.)* Full medical/sickness/clothing systems, generators & fuel, heli crashes, respawn learning, groups.
 6. **Expansions.** Vehicles, base building, the Claude director.
 
 ---

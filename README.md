@@ -16,6 +16,23 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 5 (Stages 4 and 5: the full oblast, survival depth, events)
+- **The full 20 x 20 km Kostrova Oblast** (about an hour's run edge to edge): mountain range around Gora Kostyor,
+  five rivers, lakes, cliffs and beaches; the port city of Kostrovsk and industrial Zavodsk, five towns, ~30 villages,
+  8 kolkhozes, Military Base 41 and a northern checkpoint, Severny Airfield and Krasnoye Airstrip, the ruins of
+  Volchiy Kamen, the Signal-7 radio station, the grounded MV Baltika, 12 hunting camps, and a coastal railway.
+- Village detail: picket-fenced gardens, sheds and woodpiles, dead power lines with sagging wires, bus stops,
+  benches, Soviet panel blocks in courtyards, abandoned cars.
+- **Streamed terrain:** the whole map at a glance, sharp detail near the camera; the map is cached on the device.
+- **People:** animated, articulated survivors dressed by what they carry (jackets, helmets, vests, packs, rifles);
+  the infected hunch, shamble and sprint with their arms out. 60 survivors, ~800 infected.
+- **Cold and wet:** body warmth from air temperature, time of day, altitude, rain, clothing, shelter and exertion.
+  Rain soaks people without rain gear. Freezing hurts.
+- **Campfires:** survivors light fires to warm up and dry off; at night a fire is a beacon others can see.
+- **Helicopter crashes:** random military crashes with a smoke column, infected soldiers and top-tier loot.
+  Bold survivors head for the smoke; cautious ones stay well away.
+- **Smarter trips:** survivors know every village has a pump, and fill up before long walks.
+
 ## Version 4 (Stage 3: the infected and combat)
 - **The infected:** ~150 runners spread through towns, the industrial zone, the military base and farms.
   They notice survivors by sight and sound, sprint after them, lose them when line of sight breaks,
