@@ -2747,9 +2747,10 @@ export class Sim {
         if (!h) return [tools[0], tools[1], { text: 'Pick a spot and found the base', done: false }];
         const need = totalNeeds(h);
         return [
-          ...tools.filter((t) => !t.done),
+          ...tools.slice(0, 2).filter((t) => !t.done),
           { text: 'Find nails', done: need.nails === 0 || !!this.nailsLeft(s), need: ['nails'] },
           { text: `Chop and haul logs (${h.logs} on site)`, done: need.logs <= h.logs },
+          ...(need.planks > h.planks && !tools[2].done ? [tools[2]] : []),
           { text: `Saw planks (${h.planks} bundles)`, done: need.planks <= h.planks },
           { text: 'Find metal wire for the door hinges', done: need.wireN === 0 || this.has(s, (id) => id === 'wire'), need: ['wire'] },
           { text: 'Find a code lock for the door', done: need.lockN === 0 || this.has(s, (id) => id === 'codelock'), need: ['codelock'] },
@@ -3346,7 +3347,8 @@ export class Sim {
   private nextBuildStep(s: Survivor, h: Base, mk: (kind: GoalKind, x: number, y: number, label: string, score: number, target?: number) => Goal): Goal | null {
     const task = (g: Goal, t: string) => { g.task = t; return g; };
     // a project close by takes priority over wandering; one far away competes with everything else
-    const near = Math.hypot(h.x - s.x, h.y - s.y) < 2500 ? 1 : 0.8;
+    const dh = Math.hypot(h.x - s.x, h.y - s.y);
+    const near = dh < 2500 ? 1.08 : dh < 5000 ? 0.95 : 0.75;
     if (s.inv.some((i) => i.id === 'logs' || i.id === 'planks')) return task(mk('work', h.x, h.y, `Bringing materials to their ${h.name}`, 1.05 * near, h.id), 'deposit');
     for (const p of h.parts) {
       const r = recipe(p);
