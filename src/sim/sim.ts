@@ -941,8 +941,13 @@ export class Sim {
       const src = this.nearestWater(s);
       if (src && Math.hypot(src.x - s.x, src.y - s.y) < 500) cands.push(mk('water', src.x, src.y, 'Filling up before the long walk', 0.85, src.id));
     }
+    // coast weariness: the beaches are picked clean by fresh spawns. Once you've survived a while,
+    // the houses here stop being worth it and the long walk inland starts to look better.
+    const weary = this.coastDist(s.x, s.y) < 1800 ? clamp((this.gameTime - s.lifeStart - 2400) / 5400, 0, 1) * (0.7 + T.bravery * 0.3 + T.greed * 0.2) : 0;
+    if (weary > 0) for (const c of cands) if (c.kind === 'loot') c.score -= weary * 0.45;
     if (dest) {
-      const score = 0.4 + (lt ? 0 : 0.3) + (drinks === 0 && !cands.some((c) => c.kind === 'water') ? thirst * 1.2 : 0);
+      const deeper = this.coastDist(dest.x, dest.y) > this.coastDist(s.x, s.y) + 600;
+      const score = 0.4 + (lt ? 0 : 0.3) + (drinks === 0 && !cands.some((c) => c.kind === 'water') ? thirst * 1.2 : 0) + (deeper ? weary * 0.55 : 0);
       cands.push(mk('travel', dest.x, dest.y, dest.label, score, dest.i));
     }
     for (const c of this.ambitionCandidates(s, needyNow || (thirst > 0.35 && drinks === 0) || (hunger > 0.4 && foods === 0), mk)) cands.push(c);
@@ -1313,12 +1318,12 @@ export class Sim {
       const ins = this.insulation(s).ins;
       if (wildness > 0.35 && ins < 2.2) v *= clamp(1 - (wildness - 0.35) * (2.2 - ins), 0.08, 1);
       // the coast gets picked clean by fresh spawns: the longer you live, the further inland you push
-      const inland = clamp((this.gameTime - s.lifeStart) / (3600 * 3), 0, 1) * (0.7 + ambition * 0.6);
+      const inland = clamp(0.25 + (this.gameTime - s.lifeStart) / (3600 * 2), 0, 1) * (0.7 + ambition * 0.6);
       const coastD = this.coastDist(st.x, st.y);
-      if (coastD < 1500) v *= Math.max(0.15, 1 - inland * 0.75);
-      else v *= 1 + inland * Math.min(coastD, 9000) / 3000;
+      if (coastD < 1500) v *= Math.max(0.1, 1 - inland * 0.85);
+      else v *= 1 + inland * Math.min(coastD, 10000) / 2200;
       v *= this.rng.range(0.75, 1.25);
-      const range = 1100 + inland * 1500;
+      const range = 1200 + inland * 2600;
       const score = v / (1 + d / (range * (1 - 0.6 * clamp((50 - Math.min(s.water, s.food)) / 50, 0, 1))));
       if (score > bs) { bs = score; best = i; }
     });
