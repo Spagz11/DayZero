@@ -3216,21 +3216,28 @@ export class Sim {
       const r = recipe(p);
       if (!r) continue;
       if ((r.wire && !this.has(s, (id) => id === 'wire')) || (r.lock && !this.has(s, (id) => id === 'codelock'))) continue;
-      if (r.nails && !this.nailsLeft(s)) return null;
       const chop = () => {
         if (!this.canChop(s)) return null;
         const t = this.treeNear(h);
         return t ? task(mk('work', t.x, t.y, `Cutting down a tree for their ${h.name}`, 1.0 * near, h.id), 'chop') : null;
       };
-      if (h.logs < r.logs) return chop();
+      // gather what this part needs; if that's not possible right now, try the next part
+      if (h.logs < r.logs) { const c = chop(); if (c) return c; continue; }
       if (h.planks < r.planks) {
         if (h.logs > 0 && this.has(s, (id) => id === 'handsaw')) return task(mk('work', h.x, h.y, 'Sawing logs into planks', 1.0 * near, h.id), 'saw');
-        if (this.has(s, (id) => id === 'handsaw')) return chop();
-        return null;
+        if (this.has(s, (id) => id === 'handsaw')) { const c = chop(); if (c) return c; }
+        continue;
       }
-      if (!this.canNail(s)) return null;
+      if (r.nails && !this.nailsLeft(s)) continue;
+      if (!this.canNail(s)) continue;
       const pp = partPos(h, p);
       return task(mk('work', pp.x, pp.y, `Building the ${PART_NAMES[p.kind]} of their ${h.name}`, 1.02 * near, h.id), 'build');
+    }
+    // nothing buildable yet: stockpile logs for later while the axe is to hand
+    const need = totalNeeds(h);
+    if (h.logs < Math.min(need.logs + (this.has(s, (id) => id === 'handsaw') ? need.planks : 0), 10) && this.canChop(s)) {
+      const t = this.treeNear(h);
+      if (t) return task(mk('work', t.x, t.y, `Cutting down a tree for their ${h.name}`, 0.95 * near, h.id), 'chop');
     }
     if (baseLocked(h) && this.surplus(s).length >= 2) return task(mk('work', h.x, h.y, `Stashing gear in their ${h.name}`, 0.7, h.id), 'stash');
     return null;
@@ -3367,7 +3374,7 @@ export class Sim {
       const r = recipe(p);
       if (!r) continue;
       if ((r.wire && !this.has(s, (id) => id === 'wire')) || (r.lock && !this.has(s, (id) => id === 'codelock'))) continue;
-      if (h.logs < r.logs || h.planks < r.planks || (r.nails && !this.nailsLeft(s))) return null;
+      if (h.logs < r.logs || h.planks < r.planks || (r.nails && !this.nailsLeft(s))) continue;
       return { p, r };
     }
     return null;
