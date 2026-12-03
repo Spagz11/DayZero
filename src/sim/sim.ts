@@ -1252,7 +1252,7 @@ export class Sim {
       if (hungry) v *= ['house', 'woodHouse', 'apartment', 'shop'].includes(b.type) ? 2 : 0.4;
       if (s.archetype === 'Woodsman' && (b.type === 'huntingStand' || b.type === 'huntingShack')) v *= 2;
       if (s.ambition?.kind === 'mechanic' && ['garage', 'garageRow', 'factory', 'warehouse', 'fuelStation', 'tractorShed'].includes(b.type)) v *= 3;
-      if (s.ambition?.kind === 'builder' && ['shed', 'barn', 'warehouse', 'factory', 'tractorShed', 'garage'].includes(b.type)) v *= 2;
+      if (s.ambition?.kind === 'builder' && ['shed', 'barn', 'warehouse', 'factory', 'tractorShed', 'garage', 'garageRow', 'cowshed', 'huntingShack'].includes(b.type)) v *= this.builderShort(s) ? 4.5 : 2;
       if (b.doorOpen && Math.hypot(bx - s.x, by - s.y) < 40) v *= 0.4; // they can see it's been opened
       const score = v / (1 + d / 70);
       if (score > bs) {
@@ -1302,7 +1302,7 @@ export class Sim {
       if (s.archetype === 'Hermit' && (st.kind === 'town' || st.kind === 'military')) v *= 0.4;
       // car parts and building supplies live in sheds, garages and barns
       if (s.ambition?.kind === 'mechanic' && (st.kind === 'industrial' || st.kind === 'farm' || st.kind === 'village')) v *= 1.8;
-      if (s.ambition?.kind === 'builder' && (st.kind === 'industrial' || st.kind === 'farm')) v *= 1.6;
+      if (s.ambition?.kind === 'builder' && (st.kind === 'industrial' || st.kind === 'farm' || st.kind === 'village')) v *= this.builderShort(s) ? (st.kind === 'village' ? 1.6 : 2.8) : st.kind === 'village' ? 1 : 1.6;
       const last = s.mem.settlements[i];
       if (last !== undefined) v *= clamp((this.gameTime - last) / (3600 * 12), 0.08, 1);
       if (s.mem.tips[i] && this.gameTime - s.mem.tips[i] < 3600 * 10) v *= 1.6;
@@ -3094,6 +3094,12 @@ export class Sim {
   }
 
   // ================================================================ bases
+
+  /** A builder missing something essential: nails, a saw, something to chop or hammer with. */
+  private builderShort(s: Survivor) {
+    if (s.ambition?.kind !== 'builder') return false;
+    return !this.nailsLeft(s) || !this.canChop(s) || !this.canNail(s) || !this.has(s, (id) => id === 'handsaw');
+  }
 
   homeOf(s: Survivor): Base | null {
     if (s.home < 0) return null;
