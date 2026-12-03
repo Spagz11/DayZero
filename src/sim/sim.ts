@@ -951,6 +951,7 @@ export class Sim {
       const m = s.mood;
       let temp = 0.05 + m.impatience * 0.07 + m.adrenaline * 0.05 + m.boredom * 0.06 + m.curiosity * 0.04;
       if (best.score > 1.4) temp *= 0.35;
+      if (['water', 'forage', 'rest'].includes(best.kind) && best.score > 0.9) temp = 0.0001;
       const near = cands.filter((c) => c.score > best.score - 0.4);
       if (near.length > 1) {
         const w = near.map((c) => Math.exp((c.score - best.score) / temp));
@@ -2794,10 +2795,10 @@ export class Sim {
     const crooked = T.greed * (1 - T.honesty);
     const envy = clamp((this.gearScore(o) - this.gearScore(s)) / 6, 0, 1);
     const gun = !!bestGun(s.inv, s.ammo);
-    if (!gun && bestMelee(s.inv).dmg < 30) return;
+    if (!gun && bestMelee(s.inv).dmg < 22) return;
     const p = crooked * 0.55 + envy * 0.25 + (s.ambition?.kind === 'bandit' ? 0.2 : 0) - (this.visibleThreat(o) > 0.45 && !gun ? 0.3 : 0) - 0.12;
     if (this.rng.next() >= p) return;
-    s.plot = { target: o.id, at: this.now + this.rng.range(2500, 8000), kind: 'shoot' };
+    s.plot = { target: o.id, at: this.now + this.rng.range(1500, 4500), kind: 'shoot' };
   }
 
   /** A crooked group mate eyes the rare thing someone just found. */
@@ -2805,8 +2806,8 @@ export class Sim {
     for (const m of this.mates(finder)) {
       if (m.plot || Math.hypot(m.x - finder.x, m.y - finder.y) > 50) continue;
       const crooked = m.traits.greed * (1 - m.traits.honesty);
-      const armed = !!bestGun(m.inv, m.ammo) || bestMelee(m.inv).dmg >= 30;
-      if (!armed || this.rng.next() >= crooked * 0.9 + (m.morale < 0.3 ? 0.1 : 0) - 0.08) continue;
+      const armed = !!bestGun(m.inv, m.ammo) || bestMelee(m.inv).dmg >= 22;
+      if (!armed || this.rng.next() >= crooked * 1.1 + (m.morale < 0.3 ? 0.1 : 0) - 0.08) continue;
       m.plot = { target: finder.id, at: this.now + this.rng.range(4000, 20000), kind: 'rob' };
       this.think(m, `${itemName(item)}… that should be mine.`);
       return;
@@ -2821,7 +2822,7 @@ export class Sim {
     const o = this.survivors[p.target];
     if (!o?.alive || o.convo || s.convo || s.combat) return false;
     const d = Math.hypot(o.x - s.x, o.y - s.y);
-    if (d > (p.kind === 'shoot' ? 60 : 45) || (s.aware[o.id] ?? 0) < 0.5) return false;
+    if (d > (p.kind === 'shoot' ? 90 : 60) || (s.aware[o.id] ?? 0) < 0.3) return false;
     const where = this.placeName(s.x, s.y);
     const mo = this.personMem(o, s);
     mo.trust = -1;
@@ -2845,10 +2846,21 @@ export class Sim {
   /** A greedy, dishonest member may rob a sleeping companion and vanish. */
   private maybeBetray(s: Survivor): boolean {
     const T = s.traits;
-    if (!s.group || T.honesty > 0.45 || T.greed < 0.5 || !this.rng.chance(0.03)) return false;
+    if (!s.group) return false;
+    // slow-burning envy: a crooked, armed member eyes a better-equipped mate and waits for a moment
+    if (!s.plot && this.rng.chance(0.006)) {
+      const crooked = T.greed * (1 - T.honesty);
+      const armed = !!bestGun(s.inv, s.ammo) || bestMelee(s.inv).dmg >= 22;
+      const rich = this.mates(s).find((m) => this.gearScore(m) > this.gearScore(s) + 2.5 && Math.hypot(m.x - s.x, m.y - s.y) < 60);
+      if (armed && rich && this.rng.next() < crooked * 0.8 - 0.05) {
+        s.plot = { target: rich.id, at: this.now + this.rng.range(5000, 40000), kind: 'rob' };
+        this.think(s, `${rich.first} has all the good stuff. Why them?`);
+      }
+    }
+    if (T.honesty > 0.5 || T.greed < 0.45 || !this.rng.chance(0.05)) return false;
     const desperate = (s.water < 25 && this.count(s, 'drink') === 0) || (s.food < 20 && this.count(s, 'food') === 0);
     const victim = this.mates(s).find((m) => this.now < m.busyUntil && Math.hypot(m.x - s.x, m.y - s.y) < 30
-      && (m.busyLabel === 'Sleeping' || this.rng.chance(0.2)) && (this.gearScore(m) > this.gearScore(s) + 1 || desperate));
+      && (m.busyLabel === 'Sleeping' || this.rng.chance(0.35)) && (this.gearScore(m) > this.gearScore(s) + 1 || desperate));
     if (!victim) return false;
     const asleep = victim.busyLabel === 'Sleeping';
     const pile = [...victim.inv];
