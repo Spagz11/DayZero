@@ -32,6 +32,7 @@ export const BOX_ROUNDS: Record<string, number> = { ammo9: 15, ammo12: 8, ammo76
 export interface MeleeDef { id: string; name: string; dmg: number; rate: number }
 
 export const MELEE: Record<string, MeleeDef> = {
+  axe: { id: 'axe', name: 'wood axe', dmg: 58, rate: 1.3 },
   hatchet: { id: 'hatchet', name: 'hatchet', dmg: 48, rate: 1.0 },
   pipewrench: { id: 'pipewrench', name: 'pipe wrench', dmg: 36, rate: 1.1 },
   huntingknife: { id: 'huntingknife', name: 'hunting knife', dmg: 32, rate: 0.75 },

@@ -62,7 +62,21 @@ export function spawnLoot(world: WorldData, b: Building, admin: AdminConfig, rng
     const id = rng.weighted(entries);
     if (id) b.loot.push({ id, cond: clamp(rng.range(0.3, 1.05), 0.2, 1) });
   }
+  // sheds, garages and barns are where the car parts, tools and building supplies are
+  const shop = WORKSHOP_CHANCE[b.type];
+  if (shop && rng.chance(shop * admin.lootMultiplier)) {
+    const id = rng.weighted(WORKSHOP);
+    if (id) b.loot.push({ id, cond: id === 'jerrycan' ? rng.range(0, 0.4) : clamp(rng.range(0.3, 1.05), 0.2, 1) });
+  }
 }
+
+const WORKSHOP_CHANCE: Partial<Record<BuildingType, number>> = {
+  shed: 0.3, garageRow: 0.55, garage: 0.6, tractorShed: 0.6, barn: 0.45, warehouse: 0.5, factory: 0.5, fuelStation: 0.6, cowshed: 0.3,
+};
+const WORKSHOP = Object.entries({
+  sparkplug: 8, carbattery: 5, radiator: 4.5, jerrycan: 6, nails: 14, wire: 5, hammer: 4, hatchet: 3, axe: 2.5, handsaw: 4,
+  pliers: 3, ducttape: 3, codelock: 1.2, planks: 3, rope: 2,
+}).map(([v, w]) => ({ v, w }));
 
 export function spawnAllLoot(world: WorldData, admin: AdminConfig, seed: number, gameTime: number) {
   const rng = new Rng(seed ^ 0x51f0);

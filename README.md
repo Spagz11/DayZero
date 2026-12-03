@@ -16,6 +16,29 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 8 (cars, bases, inventory space, server wipes)
+- **Cars:** 8-10 old Soviet-era cars on the map at any time: the Volna 24 saloon, the Kroha hatchback, the little
+  Lastochka 120, the Taiga 4x4 and an army truck. Each part spawns in the car or not at random. To run, a car needs a
+  spark plug, a battery and a radiator (looted from garages, factories and farms), fuel (fill a jerry can at a fuel
+  pump) and water in the radiator. Survivors who find a car can take on the job of getting it running, then drive
+  long trips with their group. Engines are loud (the infected and survivors hear them), cars run down the infected,
+  run dry, overheat without radiator water, and get stolen if left unattended with fuel in the tank.
+- **Base building:** survivors fortify small houses (boarded windows, a locked door), build log huts at the edge of
+  the woods, or build tree houses on a platform up a tree. Logs come from chopping trees (axe or hatchet), planks from
+  sawing logs (hand saw), and parts are nailed together (hatchet or hammer, plus boxes of nails). Doors need metal
+  wire for the hinges and a combination lock. Finished bases hold a stash; owners sleep there and fetch supplies.
+  Raiders with an axe or hatchet break the door down when the owner is away (it's loud and slow).
+- **Inventory space:** 4 pockets to start; trousers, jackets, vests and backpacks add slots (a gorka jacket and a
+  military pack hold far more than a hoodie and a burlap sack). Bulky things take more room (a radiator 8 slots, a
+  battery 6). Worn clothes, the weapon in hand and two long guns on the shoulder don't count. When full, survivors
+  leave the least useful thing behind.
+- **Lone wolves:** many survivors (most hermits, the paranoid and woodsmen) rarely team up; groups are smaller and
+  drift apart after a few hours.
+- **Server wipe:** a button in the admin console (World tab) wipes the server like a DayZ restart: bases and cars go,
+  all loot respawns, and everyone wakes up on the coast as a fresh spawn.
+- Survivors push further inland the longer they live; the coast gets left to fresh spawns.
+- Fixed the sea, coastline and railway flickering when zoomed out.
+
 ## Version 7 (an unpredictable, human mind)
 - **Personality is a baseline, not a script.** Each moment a survivor acts on *effective* traits: their archetype
   pushed around by fear, adrenaline, impatience, boredom, curiosity, a slowly drifting nerve, how much gear and

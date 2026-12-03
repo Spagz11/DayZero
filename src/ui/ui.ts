@@ -2,6 +2,9 @@
 
 import { ITEM_BY_ID, itemName } from '../loot/items';
 import { GUNS, bestGun, bestMelee } from '../sim/weapons';
+import { capacity, used, worn } from '../sim/inventory';
+import { CAR_MODELS, missing, partName } from '../sim/vehicles';
+import { progress as baseProgress, locked as baseLocked } from '../sim/bases';
 import type { LogEntry, Sim } from '../sim/sim';
 import { fmtDuration } from '../sim/sim';
 import { archetypeDesc, fullName, Survivor } from '../sim/survivor';
@@ -122,7 +125,19 @@ export class UI {
       s.warmth < 25 ? `<span class="tag bad">Freezing</span>` : s.warmth < 40 ? `<span class="tag">Cold</span>` : '',
       s.wet > 0.6 ? `<span class="tag">Soaked</span>` : '',
       s.health < 40 ? `<span class="tag bad">Badly hurt</span>` : '',
+      s.loner ? `<span class="tag">Lone wolf</span>` : '',
+      s.inCar >= 0 ? `<span class="tag good">In a car</span>` : '',
     ].join('');
+    const wornSet = worn(s.inv);
+    const wornHtml = [...wornSet].map((i) => `<span class="tag">${itemName(i.id)}</span>`).join('') || '<span class="sub">Rags</span>';
+    inv.clear();
+    for (const it of s.inv) if (!wornSet.has(it)) inv.set(it.id, (inv.get(it.id) ?? 0) + 1);
+    const car = s.car >= 0 ? sim.vehicles.find((v) => v.id === s.car) : null;
+    const carHtml = car ? `<div class="section"><h4>Car</h4><div><b>${CAR_MODELS[car.model].name}</b>${s.inCar === car.id ? ' · driving' : ` · parked near ${sim.placeName(car.x, car.y)}`}</div>
+      <div class="sub">Fuel ${Math.round(car.fuel)} L · radiator ${Math.round(car.coolant * 100)}% · engine ${Math.round(car.engine)}%${missing(car).length ? ` · needs ${missing(car).map(partName).join(', ')}` : ''}</div></div>` : '';
+    const home = s.home >= 0 ? sim.bases.find((b) => b.id === s.home) : null;
+    const baseHtml = home ? `<div class="section"><h4>Base</h4><div><b>${home.name[0].toUpperCase() + home.name.slice(1)}</b> near ${sim.placeName(home.x, home.y)}${home.breached ? ' · <span class="tag bad">broken into</span>' : baseLocked(home) ? ` · locked (code ${home.code})` : ''}</div>
+      <div class="sub">${Math.round(baseProgress(home) * 100)}% built · ${home.logs} logs and ${home.planks} plank bundles on site · stash: ${home.stash.length ? home.stash.map((i) => itemName(i.id)).join(', ') : 'empty'}</div></div>` : '';
     const invHtml = [...inv.entries()]
       .sort((a, b) => (ITEM_BY_ID[b[0]]?.rarity ?? 0) - (ITEM_BY_ID[a[0]]?.rarity ?? 0))
       .map(([id, n]) => `<span class="tag">${itemName(id)}${n > 1 ? ` ×${n}` : ''}</span>`).join('') || '<span class="sub">Nothing</span>';
@@ -169,7 +184,9 @@ export class UI {
       </div><div class="sub" style="margin-top:6px">Alive for ${alive} · ${s.pace} · ${s.light ? 'flashlight on' : 'no light'}</div></div>
       <div class="section"><h4>Armed with</h4><div class="tags">${armed}</div>
         <div class="sub" style="margin-top:6px">Kills: ${s.kills.z} infected · ${s.kills.s} survivors</div></div>
-      <div class="section"><h4>Inventory</h4><div class="tags">${invHtml}</div></div>
+      <div class="section"><h4>Wearing</h4><div class="tags">${wornHtml}</div></div>
+      <div class="section"><h4>Inventory · ${used(s.inv)}/${capacity(s.inv)} slots</h4><div class="tags">${invHtml}</div></div>
+      ${carHtml}${baseHtml}
       <div class="section"><h4>People</h4>${people}</div>
       <div class="section"><h4>What they know</h4>
         <div class="sub">${known} buildings spotted, ${searched} searched · ${s.mem.water.length} water pumps/wells known · ${Object.keys(s.mem.settlements).length} places visited</div>

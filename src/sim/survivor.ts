@@ -75,13 +75,18 @@ export interface Memory {
   tips: Record<number, number>;
   /** settlement index -> game time last scouted from outside */
   scouted: Record<number, number>;
+  /** cars I've seen: where, when, and what it was missing when I last looked (null = not inspected) */
+  cars: Record<number, { x: number; y: number; t: number; miss: string[] | null }>;
+  /** other people's bases I know about */
+  bases: Record<number, { x: number; y: number; t: number; raidedAt?: number }>;
 }
 
 export type GoalKind =
   | 'travel' | 'loot' | 'water' | 'rest' | 'approach' | 'talk' | 'avoid' | 'hide' | 'follow'
   | 'investigate' | 'lootBody' | 'wander' | 'idle'
   | 'overwatch' | 'ambush' | 'escort' | 'holdup' | 'holdout' | 'hunt'
-  | 'fight' | 'flee' | 'crash' | 'scout' | 'forage';
+  | 'fight' | 'flee' | 'crash' | 'scout' | 'forage'
+  | 'drive' | 'repair' | 'refuel' | 'work' | 'raid';
 
 export interface Combat {
   target: number; // survivor id or zombie id
@@ -95,7 +100,8 @@ export interface Combat {
 }
 
 export type AmbitionKind =
-  | 'gearUp' | 'military' | 'bandit' | 'watcher' | 'revenge' | 'company' | 'woodsman' | 'settle' | 'samaritan';
+  | 'gearUp' | 'military' | 'bandit' | 'watcher' | 'revenge' | 'company' | 'woodsman' | 'settle' | 'samaritan'
+  | 'mechanic' | 'builder';
 
 export interface Ambition {
   kind: AmbitionKind;
@@ -116,6 +122,11 @@ export interface Goal {
   score: number;
   /** reached the spot (overwatch, ambush, holdout) */
   arrived?: boolean;
+  /** base work: chop, haul, saw, build, stash, take */
+  task?: string;
+  /** final destination when the goal has a first leg (walk to the car, then drive) */
+  dx?: number;
+  dy?: number;
 }
 
 export interface SpeechLine {
@@ -201,6 +212,18 @@ export interface Survivor {
   resume?: Goal | null;
   /** a betrayal decided earlier, carried out when the moment comes */
   plot?: { target: number; at: number; kind: 'shoot' | 'rob' };
+  /** a lone wolf: rarely teams up */
+  loner: boolean;
+  /** vehicle I drive (-1 none) */
+  car: number;
+  /** vehicle I'm sitting in (-1 on foot) */
+  inCar: number;
+  /** base I'm building or living in (-1 none) */
+  home: number;
+  /** dragging a log */
+  hauling: boolean;
+  /** real ms of the last group check-in (splitting up) */
+  groupSince: number;
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {
@@ -217,7 +240,7 @@ export function routeFor(a: Archetype): RouteStyle {
 }
 
 export function emptyMemory(): Memory {
-  return { buildings: {}, settlements: {}, water: [], natural: [], people: {}, deaths: [], avoid: [], beliefs: [], tips: {}, scouted: {} };
+  return { buildings: {}, settlements: {}, water: [], natural: [], people: {}, deaths: [], avoid: [], beliefs: [], tips: {}, scouted: {}, cars: {}, bases: {} };
 }
 
 export function fullName(s: Survivor) {

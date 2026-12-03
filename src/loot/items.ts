@@ -3,7 +3,7 @@
 
 export type ItemCat =
   | 'food' | 'drink' | 'medical' | 'tool' | 'weapon' | 'ammo'
-  | 'clothing' | 'backpack' | 'misc' | 'fuel';
+  | 'clothing' | 'backpack' | 'misc' | 'fuel' | 'part' | 'build';
 
 export interface ItemDef {
   id: string;
@@ -70,7 +70,17 @@ export const ITEMS: ItemDef[] = [
   { id: 'handcuffs', name: 'Handcuffs', cat: 'tool', kg: 0.3, rarity: 1 },
   { id: 'fishingrod', name: 'Fishing Rod', cat: 'tool', kg: 0.8, rarity: 1 },
   { id: 'flare', name: 'Road Flare', cat: 'tool', kg: 0.2, light: true, rarity: 1 },
-  { id: 'sparkplug', name: 'Spark Plug', cat: 'tool', kg: 0.1, rarity: 2 },
+  { id: 'sparkplug', name: 'Spark Plug', cat: 'part', kg: 0.1, rarity: 1 },
+  { id: 'carbattery', name: 'Car Battery', cat: 'part', kg: 8, rarity: 1 },
+  { id: 'radiator', name: 'Car Radiator', cat: 'part', kg: 5, rarity: 1 },
+  { id: 'axe', name: 'Wood Axe', cat: 'tool', kg: 2.5, rarity: 1 },
+  { id: 'handsaw', name: 'Hand Saw', cat: 'tool', kg: 0.8, rarity: 1 },
+  // Building
+  { id: 'nails', name: 'Box of Nails', cat: 'build', kg: 0.5, rarity: 0 },
+  { id: 'wire', name: 'Metal Wire', cat: 'build', kg: 0.3, rarity: 1 },
+  { id: 'codelock', name: 'Combination Lock', cat: 'build', kg: 0.4, rarity: 2 },
+  { id: 'planks', name: 'Wooden Planks (bundle)', cat: 'build', kg: 6, rarity: 0 },
+  { id: 'logs', name: 'Log', cat: 'build', kg: 15, rarity: 9 },
   // Fuel
   { id: 'jerrycan', name: 'Jerry Can', cat: 'fuel', kg: 2.0, rarity: 1 },
   // Weapons (usable in Stage 3)
@@ -84,6 +94,9 @@ export const ITEMS: ItemDef[] = [
   { id: 'ammo12', name: '12ga Shells', cat: 'ammo', kg: 0.3, rarity: 1 },
   { id: 'ammo762', name: '7.62 Rounds', cat: 'ammo', kg: 0.3, rarity: 2 },
   // Clothing
+  { id: 'trackpants', name: 'Track Pants', cat: 'clothing', kg: 0.4, rarity: 0 },
+  { id: 'cargopants', name: 'Cargo Pants', cat: 'clothing', kg: 0.7, rarity: 1 },
+  { id: 'hunterpants', name: 'Hunting Pants', cat: 'clothing', kg: 0.8, rarity: 1 },
   { id: 'hoodie', name: 'Hoodie', cat: 'clothing', kg: 0.6, rarity: 0 },
   { id: 'raincoat', name: 'Raincoat', cat: 'clothing', kg: 0.7, rarity: 0 },
   { id: 'workjacket', name: 'Work Jacket', cat: 'clothing', kg: 1.0, rarity: 0 },

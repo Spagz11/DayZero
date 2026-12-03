@@ -45,7 +45,7 @@ export const DEFAULT_TABLES: LootTables = {
       beans: 10, sardines: 8, pasta: 8, crackers: 8, apple: 6, tushonka: 3,
       water: 8, soda: 10, waterbottle: 5,
       rag: 8, bandage: 3, canopener: 6, kitchenknife: 6, matches: 6, flashlight: 2, battery: 4,
-      hoodie: 6, raincoat: 4, schoolbag: 4, burlap: 2, tortilla: 1, map: 1, makarov: 0.3,
+      hoodie: 6, raincoat: 4, schoolbag: 4, burlap: 2, tortilla: 1, map: 1, makarov: 0.3, trackpants: 5, nails: 4, wire: 1, handsaw: 0.8, codelock: 0.3, hammer: 1, hatchet: 0.5,
     },
   },
   industrial: {
@@ -53,7 +53,7 @@ export const DEFAULT_TABLES: LootTables = {
     items: {
       pipewrench: 8, ducttape: 10, sewingkit: 6, hammer: 8, pliers: 8, sparkplug: 4, jerrycan: 5,
       workjacket: 6, wellies: 3, rope: 4, flashlight: 3, battery: 4, water: 3, beans: 3, crackers: 3,
-      tortilla: 1, hatchet: 2,
+      tortilla: 1, hatchet: 2, carbattery: 2.5, radiator: 2, nails: 8, wire: 6, handsaw: 4, axe: 2, codelock: 1.5, planks: 2, cargopants: 2,
     },
   },
   military: {
@@ -61,7 +61,7 @@ export const DEFAULT_TABLES: LootTables = {
     items: {
       mre: 10, canteen: 8, akm: 3, sks: 4, svd: 1, mosin: 2, ammo762: 10, makarov: 3, ammo9: 6,
       helmet: 6, gorka: 6, platecarrier: 1.5, milpack: 3, compass: 4, binoculars: 3, radio: 2,
-      bandage: 5, morphine: 2, flare: 3, flashlight: 3,
+      bandage: 5, morphine: 2, flare: 3, flashlight: 3, cargopants: 5, codelock: 1,
     },
   },
   medical: {
@@ -82,21 +82,21 @@ export const DEFAULT_TABLES: LootTables = {
     min: 0, max: 2,
     items: {
       potato: 12, apple: 8, seeds: 6, hatchet: 4, rope: 6, burlap: 8, jerrycan: 3, wellies: 5,
-      raincoat: 4, matches: 5, waterbottle: 4, beans: 3, kitchenknife: 3, sparkplug: 1, pliers: 2,
+      raincoat: 4, matches: 5, waterbottle: 4, beans: 3, kitchenknife: 3, sparkplug: 1, pliers: 2, axe: 3, handsaw: 3, nails: 8, wire: 3, planks: 3, carbattery: 1, radiator: 0.8, trackpants: 3,
     },
   },
   hunting: {
     min: 0, max: 2,
     items: {
       mosin: 3, ammo762: 5, shotgun: 2, ammo12: 4, huntingknife: 6, camojacket: 6, huntingpack: 3,
-      binoculars: 2, compass: 3, canteen: 4, matches: 5, rope: 3, flare: 2, tushonka: 4,
+      binoculars: 2, compass: 3, canteen: 4, matches: 5, rope: 3, flare: 2, tushonka: 4, hunterpants: 5, axe: 2, handsaw: 2, nails: 2,
     },
   },
   coastal: {
     min: 0, max: 2,
     items: {
       fishingrod: 6, rope: 8, raincoat: 8, sardines: 10, flare: 4, wellies: 4, water: 6, soda: 4,
-      rag: 6, burlap: 4, canopener: 3, kitchenknife: 2,
+      rag: 6, burlap: 4, canopener: 3, kitchenknife: 2, trackpants: 2, wire: 2,
     },
   },
 };
@@ -121,14 +121,21 @@ export function defaultAdmin(): AdminConfig {
   return { tables: cloneTables(DEFAULT_TABLES), zoneGrid: null, lootMultiplier: 1, respawnMinutes: 45, zombieMultiplier: 1 };
 }
 
+const NEW_ITEMS = ['hammer', 'hatchet', 'trackpants', 'cargopants', 'hunterpants', 'nails', 'wire', 'handsaw', 'codelock', 'carbattery', 'radiator', 'axe', 'planks'];
+
 export function loadAdmin(): AdminConfig {
   try {
     const raw = localStorage.getItem(ADMIN_KEY);
     if (!raw) return defaultAdmin();
     const a = JSON.parse(raw) as Partial<AdminConfig>;
     const d = defaultAdmin();
+    const tables = { ...d.tables, ...(a.tables ?? {}) };
+    // items added in later versions show up in saved tables too
+    for (const z of Object.keys(d.tables) as ZoneId[]) {
+      for (const [id, w] of Object.entries(d.tables[z].items)) if (NEW_ITEMS.includes(id) && !(id in tables[z].items)) tables[z].items[id] = w;
+    }
     return {
-      tables: { ...d.tables, ...(a.tables ?? {}) },
+      tables,
       zoneGrid: a.zoneGrid ?? null,
       lootMultiplier: a.lootMultiplier ?? 1,
       respawnMinutes: a.respawnMinutes ?? 45,

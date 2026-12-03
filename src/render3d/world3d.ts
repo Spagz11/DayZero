@@ -14,6 +14,7 @@ import { CamRig } from './camera';
 import { Terrain } from './terrain';
 import { roadSurface } from './textures';
 import { Trees } from './trees';
+import { VehicleLayer } from './vehicles3d';
 
 const CLOTHES = ['#4b5320', '#5a5a52', '#3d4a5c', '#6b5a44', '#2f3a2c', '#7a6e58', '#4a3d34', '#5c6b70', '#704a3a', '#3a3a3a'];
 
@@ -43,6 +44,7 @@ export class World3D {
   private spots: THREE.SpotLight[] = [];
   private actors = new Map<number, Actor>();
   fx: CombatFX;
+  vehicles: VehicleLayer;
   private buildingGroup: THREE.Group;
   private roadGroup = new THREE.Group();
   mobile = false;
@@ -77,6 +79,8 @@ export class World3D {
     onProgress('Building towns…');
     this.buildingGroup = buildBuildings(sim.world, (x, z) => this.terrain.heightAt(x, z));
     this.scene.add(this.buildingGroup);
+    this.vehicles = new VehicleLayer(sim, (x, z) => this.terrain.heightAt(x, z));
+    this.scene.add(this.vehicles.group);
     this.roadGroup.add(this.buildRoads(), this.buildRails(), this.buildPois(), this.buildWires());
     this.scene.add(this.roadGroup);
 
@@ -193,9 +197,9 @@ export class World3D {
             cs.push(...col);
           }
           if (k) { const a = (k - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-          if (lift > 0.25 && k % 1 === 0) {
+          if (lift > 0.35) {
             const m = new THREE.Matrix4().makeRotationY(-Math.atan2(q.y - o.y, q.x - o.x));
-            m.setPosition(p.x, hs[k] + 0.32, p.y);
+            m.setPosition(p.x, hs[k] + 0.4, p.y);
             if (off === -0.75) sleepers.push(m);
           }
         });
@@ -208,9 +212,9 @@ export class World3D {
         mesh.receiveShadow = true;
         g.add(mesh);
       };
-      strip(0, 4.2, 0.22, lin('#6c665c'));
-      strip(-0.75, 0.12, 0.48, lin('#8a8680'));
-      strip(0.75, 0.12, 0.48, lin('#8a8680'));
+      strip(0, 4.2, 0.3, lin('#6c665c'));
+      strip(-0.75, 0.12, 0.56, lin('#8a8680'));
+      strip(0.75, 0.12, 0.56, lin('#8a8680'));
     }
     const inst = new THREE.InstancedMesh(sleeperGeo, new THREE.MeshLambertMaterial({ color: 0x4a3a2c }), sleepers.length);
     sleepers.forEach((m, i) => inst.setMatrixAt(i, m));
@@ -364,6 +368,14 @@ export class World3D {
   update(dt: number, selected: number) {
     const sim = this.sim;
     this.rig.apply();
+    // keep depth precision where the camera is looking: a fixed 3 m near plane made the sea, the coast
+    // and the railway flicker through each other when zoomed out
+    const nearP = clamp(this.rig.dist * 0.02, 0.5, 450), farP = this.rig.dist * 4 + 30000;
+    if (Math.abs(this.camera.near - nearP) > nearP * 0.1 || this.camera.far !== farP) {
+      this.camera.near = nearP;
+      this.camera.far = farP;
+      this.camera.updateProjectionMatrix();
+    }
     // cut a hole in the canopy around the followed survivor when zoomed in
     const fs = selected >= 0 ? sim.survivors[selected] : null;
     if (fs?.alive && this.rig.dist < 400) {
@@ -396,7 +408,7 @@ export class World3D {
       const a = this.actorFor(s);
       const r = a.fig.root;
       const close = near && Math.hypot(s.x - this.rig.target.x, s.y - this.rig.target.z) < this.rig.dist * 1.6 + 80;
-      r.visible = s.alive && close;
+      r.visible = s.alive && close && s.inCar < 0;
       if (!s.alive || !close) { if (s.light) lit.push(s); continue; }
       const y = this.terrain.heightAt(s.x, s.y);
       r.position.set(s.x, y, s.y);
@@ -459,6 +471,8 @@ export class World3D {
     this.fx.skip = new Set([...closeZ.map((z) => z.id), ...sim.horde.zombies.filter((z) => z.kind === 'wolf').map((z) => z.id)]);
     this.fx.update(near, this.clock);
     for (const [id, a] of this.actors) if (!sim.survivors[id]) { this.scene.remove(a.fig.root); this.actors.delete(id); }
+
+    this.vehicles.update(this.rig.dist < 2500);
 
     // bodies
     const seen = new Set<number>();

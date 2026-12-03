@@ -129,7 +129,13 @@ export class Horde {
     for (let k = 0; k < n; k++) this.zombies.push(this.make(x + this.host.rng.range(-20, 20), y + this.host.rng.range(-20, 20), style, -1));
   }
 
-  /** Called when an infected is put down: its area stays a little quieter for a while. */
+  /** Server wipe: everyone gone, every area back to full. */
+  reset() {
+    this.zombies = [];
+    for (const c of this.cells.values()) { c.kills = []; c.nextSpawn = 0; }
+  }
+
+    /** Called when an infected is put down: its area stays a little quieter for a while. */
   killed(z: Zombie) {
     this.cells.get(z.cell)?.kills.push(this.host.now);
   }

@@ -136,6 +136,12 @@ export class Admin {
         <div class="sub">${items} items currently lying in ${this.sim.world.buildings.length} buildings.</div>
         <div class="btn-row"><button class="btn primary" data-a="respawn">Respawn all loot now</button><button class="btn" data-a="clear">Clear all loot</button></div>
       </div>
+      <div class="card"><h3>Server restart</h3>
+        <div class="sub">Wipe the server like a DayZ restart: every base and car is removed, all loot respawns fresh and every survivor
+        wakes up on the coast as a fresh spawn. Survivors keep their personalities and remember the people they've met.</div>
+        <div class="sub">${this.sim.bases.length} bases · ${this.sim.vehicles.length} cars on the map.</div>
+        <div class="btn-row"><button class="btn danger" data-a="wipe">Wipe server</button></div>
+      </div>
       <div class="card"><h3>World</h3>
         <div class="sub">Seed ${this.sim.world.seed}. Generating a new world wipes all survivors' memories and starts over.</div>
         <div class="btn-row"><button class="btn danger" data-a="newWorld">Generate new world</button><button class="btn danger" data-a="resetAll">Reset admin settings</button></div>
@@ -213,6 +219,12 @@ export class Admin {
         this.cfg.zoneGrid = null;
         this.persist();
         this.onZonesChanged?.();
+        break;
+      case 'wipe':
+        if (confirm('Wipe the server? All bases and cars are removed, loot respawns, and everyone starts again as a fresh spawn.')) {
+          this.sim.wipe();
+          this.flash('Server wiped. Everyone is back on the coast.');
+        }
         break;
       case 'newWorld':
         if (confirm('Generate a brand new world? Everything in the current one is lost.')) this.onNewWorld?.();

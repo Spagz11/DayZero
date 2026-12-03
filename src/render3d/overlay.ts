@@ -73,6 +73,26 @@ export class Overlay {
       }
     }
 
+    // cars and bases, as small symbols when zoomed out
+    if (dist >= 700) {
+      ctx.lineWidth = 1.5;
+      for (const v of sim.vehicles) {
+        const g = view.project(v.x, view.groundAt(v.x, v.y), v.y);
+        if (g.behind || g.x < 0 || g.y < 0 || g.x > this.w || g.y > this.h) continue;
+        ctx.fillStyle = v.ruined ? 'rgba(90,70,50,0.8)' : v.driver >= 0 ? 'rgba(255,220,120,0.95)' : 'rgba(210,200,170,0.85)';
+        ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+        ctx.beginPath(); ctx.roundRect(g.x - 5, g.y - 3, 10, 6, 2); ctx.fill(); ctx.stroke();
+      }
+      for (const b of sim.bases) {
+        const g = view.project(b.x, view.groundAt(b.x, b.y), b.y);
+        if (g.behind || g.x < 0 || g.y < 0 || g.x > this.w || g.y > this.h) continue;
+        const col = sim.groupOf(sim.survivors[b.owner])?.color;
+        ctx.fillStyle = b.breached ? 'rgba(160,60,40,0.9)' : col ?? 'rgba(190,150,90,0.95)';
+        ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+        ctx.beginPath(); ctx.moveTo(g.x, g.y - 7); ctx.lineTo(g.x + 6, g.y - 1); ctx.lineTo(g.x + 4, g.y + 5); ctx.lineTo(g.x - 4, g.y + 5); ctx.lineTo(g.x - 6, g.y - 1); ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+    }
+
     // survivors
     this.hits = [];
     const now = sim.now;
