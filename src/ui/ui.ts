@@ -126,7 +126,8 @@ export class UI {
     const invHtml = [...inv.entries()]
       .sort((a, b) => (ITEM_BY_ID[b[0]]?.rarity ?? 0) - (ITEM_BY_ID[a[0]]?.rarity ?? 0))
       .map(([id, n]) => `<span class="tag">${itemName(id)}${n > 1 ? ` ×${n}` : ''}</span>`).join('') || '<span class="sub">Nothing</span>';
-    const T = s.traits;
+    const T = s.base;
+    const moodTags = sim.moodOf(s).map((w) => `<span class="tag">${w}</span>`).join('');
     const traits = [
       ['Cautious', T.caution], ['Social', T.sociability], ['Greedy', T.greed], ['Brave', T.bravery], ['Honest', T.honesty], ['Generous', T.generosity],
     ].map(([n, v]) => bar(n as string, (v as number) * 100, '#8b8670')).join('');
@@ -175,7 +176,8 @@ export class UI {
         ${avoid ? `<div class="tags" style="margin-top:6px">${avoid}</div>` : ''}
       </div>
       ${deaths ? `<div class="section"><h4>Past deaths</h4>${deaths}</div>` : ''}
-      <div class="section"><h4>Personality</h4><div class="bars">${traits}</div></div>
+      <div class="section"><h4>Personality</h4><div class="bars">${traits}</div>
+        ${moodTags ? `<div class="tags" style="margin-top:6px">${moodTags}</div>` : ''}</div>
       <div class="btn-row"><button class="btn" data-act="logfor">Show ${esc(s.first)}'s log</button></div>`;
   }
 

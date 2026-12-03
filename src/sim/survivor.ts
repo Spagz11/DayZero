@@ -3,6 +3,7 @@
 
 import type { LootItem } from '../world/types';
 import { Rng, clamp } from '../rng';
+import type { Mood } from './mind';
 
 export interface Traits {
   caution: number;
@@ -46,6 +47,8 @@ export interface PersonMemory {
   knowsName: boolean;
   lastEncounterReal: number; // ms timestamp of last social decision
   note: string;
+  /** real ms when I last stopped to watch them before deciding */
+  observed?: number;
 }
 
 export interface Belief {
@@ -125,7 +128,17 @@ export interface Survivor {
   first: string;
   last: string;
   archetype: Archetype;
+  /** baseline personality (archetype + life experience); drifts slowly with scars */
+  base: Traits;
+  /** effective traits right now: base pushed around by mood, fear, gear and need. Recomputed every think. */
   traits: Traits;
+  mood: Mood;
+  /** stride variation: people don't all move like metronomes (0.85..1.12) */
+  gait: number;
+  /** real ms of the last mood update */
+  moodAt: number;
+  /** real ms before which no new whim is considered */
+  whimAt: number;
   route: RouteStyle;
   alive: boolean;
   respawnAt: number; // real ms
@@ -186,6 +199,8 @@ export interface Survivor {
   replanAt: number; // real ms of the last forced replan
   /** goal to go back to after a short interruption (scouting) */
   resume?: Goal | null;
+  /** a betrayal decided earlier, carried out when the moment comes */
+  plot?: { target: number; at: number; kind: 'shoot' | 'rob' };
 }
 
 export function makeTraits(rng: Rng, a: Archetype): Traits {

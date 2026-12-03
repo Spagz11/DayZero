@@ -7,6 +7,7 @@ import { ITEM_BY_ID, itemName } from '../loot/items';
 import { spawnLoot } from '../loot/spawn';
 import type { AdminConfig } from '../loot/zones';
 import { Rng, clamp } from '../rng';
+import { effectiveTraits, excite, lifeValue, moodWords, newMood, scar, updateMood } from './mind';
 import { heightAt, lineOfSight, tileIndexAt } from '../world/los';
 import { navAStar } from '../world/gen';
 import { Building, Ground, LootItem, Settlement, Tree, WorldData } from '../world/types';
@@ -188,7 +189,7 @@ export class Sim {
       usedNames.add(first);
       const archetype = ARCHETYPES[i % ARCHETYPES.length];
       const s: Survivor = {
-        id: i, first, last, archetype, traits: makeTraits(this.rng, archetype), route: routeFor(archetype),
+        id: i, first, last, archetype, base: makeTraits(this.rng, archetype), traits: null!, mood: newMood(this.rng), gait: this.rng.range(0.92, 1.08), moodAt: 0, whimAt: this.rng.range(20000, 90000), route: routeFor(archetype),
         alive: true, respawnAt: 0, x: 0, y: 0, heading: 0, speed: 0, pace: 'still',
         health: 100, food: 70, water: 70, energy: 90, inv: [], goal: null, path: [], pathI: 0,
         busyUntil: 0, busyLabel: '', thought: '', thoughtAt: 0, lines: [], mem: emptyMemory(), aware: {},
@@ -197,6 +198,7 @@ export class Sim {
         fear: 0.25, morale: 0.55, ambition: null, group: 0, grudges: [], betrayedBy: -1, nextAmbitionCheck: this.rng.range(3000, 15000),
         bleeding: 0, infection: 0, ammo: {}, kills: { z: 0, s: 0 }, combat: null, lastHurtBy: -1, lastHurtAt: 0, warmth: 60, wet: 0, zSeen: [], replanAt: 0,
       };
+      s.traits = { ...s.base };
       this.placeAtSpawn(s);
       // stagger starting needs so they don't all behave identically
       s.food = this.rng.range(45, 85);
@@ -363,6 +365,7 @@ export class Sim {
       }
       if (this.now >= s.nextThink && !s.convo) {
         s.nextThink = this.now + 1500 + this.rng.range(0, 800);
+        this.refreshMind(s);
         this.decide(s);
       }
       if (s.needPath && paths < 2) {
@@ -410,7 +413,7 @@ export class Sim {
     else if (s.food > 50 && s.water > 50) s.health = Math.min(100, s.health + dt * 0.04);
     if (s.energy <= 0) s.health -= dt * 0.05;
     // emotions drift back towards a baseline set by personality and circumstances
-    const baseFear = s.traits.caution * 0.22 + (this.dark > 0.7 && !s.group ? 0.1 : 0) + (s.health < 40 ? 0.15 : 0);
+    const baseFear = s.base.caution * 0.22 + (this.dark > 0.7 && !s.group ? 0.1 : 0) + (s.health < 40 ? 0.15 : 0);
     s.fear = clamp(s.fear + (baseFear - s.fear) * dt * 0.015, 0, 1);
     const baseMorale = clamp(0.42 + Math.min(this.gearScore(s), 10) * 0.03 + (s.group ? 0.15 : 0) - (s.water < 25 ? 0.2 : 0) - (s.food < 25 ? 0.15 : 0) - (s.health < 50 ? 0.15 : 0), 0, 1);
     s.morale = clamp(s.morale + (baseMorale - s.morale) * dt * 0.006, 0, 1);
@@ -448,6 +451,7 @@ export class Sim {
     const K = killer >= 0 ? this.survivors[killer] : null;
     if (K) {
       K.kills.s++;
+      scar(K, 'killed');
       const m = this.personMem(s, K);
       m.trust = -1;
       m.note = 'killed me';
@@ -492,6 +496,8 @@ export class Sim {
     s.morale = 0.35;
     s.ambition = null;
     s.nextAmbitionCheck = this.now + 8000;
+    s.mood = newMood(this.rng);
+    s.plot = undefined;
     this.placeAtSpawn(s);
     const d = s.mem.deaths[s.mem.deaths.length - 1];
     const where = d ? this.placeName(d.x, d.y) : '';
@@ -693,7 +699,18 @@ export class Sim {
     const gearEnvy = clamp((this.gearScore(o) - this.gearScore(s)) / 8, 0, 1);
     const dark = this.dark;
     const name = m.knowsName ? o.first : 'someone';
-    const n = () => this.rng.range(0, 0.25);
+    // first a beat to watch them, if they haven't seen us: then decide with a better look
+    const observedRecently = m.observed !== undefined && this.now - m.observed < 45000;
+    if (!observedRecently && !theyKnow && !s.combat && this.rng.next() < 0.15 + T.caution * 0.55 && Math.hypot(o.x - s.x, o.y - s.y) > 35) {
+      m.observed = this.now;
+      m.lastEncounterReal = this.now - 60000 + this.rng.range(3500, 8000);
+      this.setGoal(s, 'hide', s.x, s.y, `Freezing, watching ${this.callName(s, o)}`, 1.3, o.id, this.now + 9000);
+      this.think(s, this.rng.pick(['Wait. Someone there.', 'Hold on… movement.', `Who's that?`, 'Stop. Don\'t move.']));
+      excite(s, 0.4, 0.2);
+      return;
+    }
+    const noise = (observedRecently ? 0.15 : 0.3) + s.mood.adrenaline * 0.25 + s.mood.impatience * 0.15;
+    const n = () => this.rng.range(0, noise);
 
     const armed = this.hasWeapon(s);
     const a = s.ambition;
@@ -721,8 +738,11 @@ export class Sim {
     if (watching && !isRevengeTarget) scores.ignore += 0.6; // stay on the hill and keep watching
     if (follower) scores.ignore += 0.3;
     if (m.trust < -0.4) { scores.talk -= 0.6; scores.avoid += 0.4; }
+    // a friendly face is the oldest trick: crooked, armed people walk up to well-geared strangers smiling
+    if (armed && crooked > 0.3 && gearEnvy > 0.2) scores.talk += crooked * 0.5;
     let choice: keyof typeof scores = 'ignore';
     for (const k of Object.keys(scores) as (keyof typeof scores)[]) if (scores[k] > scores[choice]) choice = k;
+    excite(s, 0.3, threat * 0.3);
 
     const where = this.placeName(o.x, o.y);
     switch (choice) {
@@ -813,6 +833,7 @@ export class Sim {
       }
     }
     if (this.maybeBetray(s)) return;
+    if (this.runPlot(s)) return;
 
     const g = s.goal;
     const needyNow = (s.water < 38 && this.count(s, 'drink') === 0) || (s.food < 32 && this.count(s, 'food') === 0) || s.energy < 15;
@@ -908,6 +929,13 @@ export class Sim {
     }
     if (s.ambition?.kind === 'gearUp') for (const c of cands) if (c.kind === 'loot') c.score += 0.2;
     cands.push(mk('wander', s.x, s.y, 'Looking around', 0.1));
+    // Whims: something catches their eye, they want a look from the hill, or they just need a minute
+    if (this.now >= s.whimAt && !needyNow && !(grp && grp.leader !== s.id) && !this.chasers(s).length) {
+      s.whimAt = this.now + this.rng.range(25000, 70000);
+      if (this.whimBreather(s)) return;
+      const w = this.whim(s, mk);
+      if (w) cands.push(w);
+    }
 
     // Commitment: a task already under way stays a candidate (people finish what they started)
     if (g && !reactive && ['loot', 'water', 'travel', 'rest', 'wander'].includes(g.kind) && !cands.some((c) => c.kind === g.kind && c.target === g.target)) {
@@ -917,6 +945,19 @@ export class Sim {
     }
     let best = cands[0];
     for (const c of cands) if (c.score > best.score) best = c;
+    // People aren't argmax machines: between options that are about as good, mood picks.
+    // Agitated, bored or impatient people are less predictable; urgent needs leave little room.
+    {
+      const m = s.mood;
+      let temp = 0.05 + m.impatience * 0.07 + m.adrenaline * 0.05 + m.boredom * 0.06 + m.curiosity * 0.04;
+      if (best.score > 1.4) temp *= 0.35;
+      const near = cands.filter((c) => c.score > best.score - 0.4);
+      if (near.length > 1) {
+        const w = near.map((c) => Math.exp((c.score - best.score) / temp));
+        let r = this.rng.next() * w.reduce((a, b) => a + b, 0);
+        for (let k = 0; k < near.length; k++) { r -= w[k]; if (r <= 0) { best = near[k]; break; } }
+      }
+    }
     // Hysteresis: keep doing the current thing unless something is clearly better.
     if (g && g.kind === best.kind && g.target === best.target) return;
     if (g && !reactive) {
@@ -930,7 +971,7 @@ export class Sim {
       best.y = p.y;
     }
     const stake = best.kind === 'overwatch' ? this.rng.range(120000, 260000) : best.kind === 'ambush' ? this.rng.range(100000, 220000) : best.kind === 'holdout' ? this.rng.range(90000, 200000) : 0;
-    this.setGoal(s, best.kind, best.x, best.y, best.label, best.score, best.target, stake ? this.now + stake : undefined);
+    this.setGoal(s, best.kind, best.x, best.y, best.label, best.score, best.target, stake ? this.now + stake : best.kind === 'investigate' ? this.now + 120000 : undefined);
     if (best.kind === 'travel' && Math.hypot(best.x - s.x, best.y - s.y) > 1200 && this.rng.chance(0.6)) {
       s.busyUntil = this.now + this.rng.range(1500, 4000);
       s.busyLabel = s.inv.some((i) => i.id === 'map' || i.id === 'compass') ? 'Checking the map' : 'Getting bearings';
@@ -961,6 +1002,11 @@ export class Sim {
       case 'loot':
         if (this.rng.chance(0.3)) this.think(s, thought(this.rng, 'explore'));
         break;
+      case 'investigate':
+        if (g.label.startsWith('Climbing')) this.think(s, this.rng.pick(['Let me get up there and have a look around.', 'High ground. I want to see what\'s out there.', 'Up the hill. Quick look.']));
+        else if (g.label.startsWith('Checking')) this.think(s, this.rng.pick(['What\'s that over there?', 'Hm. Worth a look.', 'Just a quick look, then I\'m gone.', 'Something over there…']));
+        excite(s, 0.3);
+        break;
     }
   }
 
@@ -973,6 +1019,7 @@ export class Sim {
         const d = Math.hypot(o.x - s.x, o.y - s.y);
         if ((s.aware[o.id] ?? 0) < 0.5 && d > 40) { this.think(s, 'Lost sight of them.'); s.goal = null; return; }
         if (d < 15) { this.startConvo(s, o); return; }
+        if (!g.arrived && d < 60 && d > 20) { g.arrived = true; if (this.callOut(s, o)) return; }
         if (Math.hypot(g.x - o.x, g.y - o.y) > 12) { g.x = o.x; g.y = o.y; if (d > 45) s.needPath = true; }
         break;
       }
@@ -1007,7 +1054,16 @@ export class Sim {
       case 'investigate':
       case 'crash':
       case 'lootBody':
-        if (!s.path.length && !s.needPath && Math.hypot(g.x - s.x, g.y - s.y) < 6) s.goal = null;
+        if (!s.path.length && !s.needPath && Math.hypot(g.x - s.x, g.y - s.y) < 6) {
+          if (g.kind === 'investigate' && g.label.startsWith('Climbing')) {
+            s.busyUntil = this.now + this.rng.range(6000, 14000);
+            s.busyLabel = 'Scanning the horizon';
+            this.perceive(s, 0.5);
+          } else if (g.kind === 'investigate' && g.label.startsWith('Checking') && this.rng.chance(0.4)) {
+            this.think(s, this.rng.pick(['Nothing. Waste of time.', 'Huh. Nothing.', 'Already picked clean.']));
+          }
+          s.goal = null;
+        }
         break;
     }
   }
@@ -1239,7 +1295,10 @@ export class Sim {
     if (!g) return;
     const w = this.world;
     const N = MAP_TILES;
-    const r = s.route;
+    // how careful they feel right now bends their usual route: scared people hug the trees,
+    // impatient or desperate people cut straight across open fields
+    const dc = s.traits.caution - s.base.caution;
+    const r = { road: Math.max(0.6, s.route.road * (1 + dc * 0.6)), open: Math.max(0.75, s.route.open * (1 + dc * 0.9)), forest: Math.max(0.7, s.route.forest * (1 - dc * 0.2)) };
     const cautious = g.kind === 'follow' || g.kind === 'avoid' ? 0.5 : 0;
     const zs = s.zSeen.filter((z) => this.now - z.at < 90000);
     const zPenalty = (x: number, y: number) => {
@@ -1327,7 +1386,7 @@ export class Sim {
     const inTown = this.settlementOf(s.x, s.y) >= 0;
     if (g.kind === 'hide') pace = 'still';
     else if (g.kind === 'follow') pace = Math.hypot(g.x - s.x, g.y - s.y) < 100 ? 'crouch' : 'walk';
-    else if (g.kind === 'investigate') pace = T.caution > 0.5 ? 'crouch' : 'walk';
+    else if (g.kind === 'investigate') { const dd = Math.hypot(g.x - s.x, g.y - s.y); pace = dd > 70 ? (T.caution > 0.75 ? 'walk' : 'jog') : T.caution > 0.5 ? 'crouch' : 'walk'; }
     else if (g.kind === 'approach') pace = Math.hypot(g.x - s.x, g.y - s.y) < 60 ? 'walk' : 'jog';
     else if (g.kind === 'avoid') pace = T.caution > 0.7 ? 'sprint' : 'jog';
     else if (g.kind === 'loot' && inTown && Math.hypot(g.x - s.x, g.y - s.y) < (T.caution > 0.6 ? 60 : 30)) pace = 'walk'; // house to house at a walk
@@ -1354,6 +1413,17 @@ export class Sim {
     if (g.kind === 'flee') pace = s.energy > 8 ? 'sprint' : 'jog';
     if (s.energy < 15 && pace === 'jog') pace = 'walk';
     // nervous near the infected: slow down and stay low
+    // exposed in an open field: nervous people make a dash for the next cover
+    if (pace === 'jog' && !grp && s.energy > 35 && T.caution > 0.62 && ['travel', 'loot', 'water', 'investigate'].includes(g.kind) && this.exposed(s)) pace = 'sprint';
+    // now and then people stop and look over their shoulder, more often when on edge
+    if ((pace === 'jog' || pace === 'walk') && ['travel', 'loot', 'water', 'forage'].includes(g.kind) && this.rng.chance(dt * (0.003 + T.caution * 0.01 + s.mood.adrenaline * 0.02))) {
+      s.busyUntil = this.now + this.rng.range(1200, 4000);
+      s.busyLabel = this.rng.chance(0.7) ? 'Looking back' : 'Listening';
+      s.heading += Math.PI + this.rng.range(-0.9, 0.9);
+      s.pace = 'still';
+      s.speed = 0;
+      return;
+    }
     if ((pace === 'jog' || pace === 'walk') && g.kind !== 'flee' && this.horde.zombies.some((z) => z.state !== 'dead' && z.state !== 'chase' && Math.hypot(z.x - s.x, z.y - s.y) < 45)) pace = 'crouch';
     s.pace = pace;
     s.light = dark > 0.6 && pace !== 'crouch' && pace !== 'still' && this.has(s, (id) => !!ITEM_BY_ID[id]?.light)
@@ -1411,7 +1481,7 @@ export class Sim {
     const terr = this.world.road[tileIndexAt(s.x, s.y)] ? 1.05 : gr === Ground.Forest ? 0.85 : gr === Ground.Marsh ? 0.6 : gr === Ground.River ? 0.35 : gr === Ground.Field ? 0.92 : 1;
     const slope = (heightAt(this.world, s.x + Math.cos(s.heading) * 4, s.y + Math.sin(s.heading) * 4) - heightAt(this.world, s.x, s.y)) / 4;
     const slopeMul = clamp(1 - Math.max(0, slope) * 1.5, 0.45, 1.1);
-    const sp = PACE_SPEED[s.pace] * terr * slopeMul * (s.health < 30 ? 0.7 : 1);
+    const sp = PACE_SPEED[s.pace] * terr * slopeMul * (s.health < 30 ? 0.7 : 1) * (s.pace === 'crouch' ? 1 : s.gait);
     s.speed = sp;
     if (d < 1.5) { s.pathI++; return; }
     const ang = Math.atan2(dy, dx);
@@ -1544,7 +1614,11 @@ export class Sim {
       if (taken.length) {
         this.addLog('loot', [s.id], `${s.first} searched ${aTypeLabel(b.type)} in ${place}: ${taken.map(itemName).join(', ')}.`);
         const notable = taken.find((id) => (ITEM_BY_ID[id]?.rarity ?? 0) >= 2);
-        if (notable) this.think(s, `${itemName(notable)}! Today is a good day.`);
+        if (notable) {
+          this.think(s, `${itemName(notable)}! Today is a good day.`);
+          excite(s, 0.6, 0.1);
+          this.mateCovets(s, notable);
+        }
       } else if (had === 0) {
         this.think(s, thought(this.rng, 'looted'));
       }
@@ -1695,6 +1769,7 @@ export class Sim {
                 this.personMem(asker, giver).trust += 0.45;
                 gm.trust += 0.1;
                 this.addLog('event', [giver.id, asker.id], `${giver.first} gives ${itemName(spare.id)} to ${asker.first}.`);
+                scar(asker, 'helped');
               }
             },
           });
@@ -1791,6 +1866,8 @@ export class Sim {
           mb.met++;
           ma.lastEncounterReal = mb.lastEncounterReal = this.now;
           this.addLog('event', [a.id, b.id], `${a.first} and ${b.first} talked near ${this.placeName(a.x, a.y)} and parted ways.`);
+          this.considerBackstab(a, b);
+          this.considerBackstab(b, a);
         },
       });
     }
@@ -2019,6 +2096,8 @@ export class Sim {
     const tx = zombie ? this.horde.zombies.find((z) => z.id === target) : this.survivors[target];
     if (!tx) return;
     s.combat = { target, zombie, since: this.now, lastSeen: this.now, lastX: tx.x, lastY: tx.y, nextAttack: this.now + this.rng.range(200, 900), reason };
+    excite(s, 0.6, 0.7);
+    if (!zombie) { const v = tx as Survivor; scar(v, 'shotAt'); excite(v, 0.6, 0.8); }
     s.goal = { kind: 'fight', x: tx.x, y: tx.y, label: zombie ? 'Fighting off the infected' : `Fighting ${this.callName(s, tx as Survivor)}`, score: 3, target, since: this.gameTime };
     s.path = [];
     s.needPath = false;
@@ -2301,6 +2380,15 @@ export class Sim {
       this.flee(s, shooter.x, shooter.y, 'Getting away from the gunfire', 180);
       return;
     }
+    excite(s, 0.5, 0.6 * (1 - d / r));
+    // even hardened people sometimes lose their nerve when it's close
+    if (d < 300 && this.rng.next() < 0.12 + s.fear * 0.45 + s.mood.adrenaline * 0.2 - s.mood.nerve * 0.15 - T.bravery * 0.15) {
+      this.think(s, this.rng.pick(['That was close. Too close. Get down!', 'Where did that come from?! Hide!', 'No no no… get inside, now.', 'Down! Stay down!']));
+      const b = this.nearestShelter(s);
+      if (Math.hypot(b.x - s.x, b.y - s.y) < 60 && this.rng.chance(0.6)) this.setGoal(s, 'avoid', b.x, b.y, 'Running for cover', 1.5, -1, this.now + 30000);
+      else this.setGoal(s, 'hide', s.x, s.y, 'Lying low after the shots', 1.5, -1, this.now + this.rng.range(15000, 45000));
+      return;
+    }
     this.think(s, `Gunshots… ${compassWord(s.x, s.y, bx, by)}.`);
     const vulture = (s.ambition?.kind === 'bandit' ? 0.5 : 0) + T.greed * 0.4 + T.bravery * 0.3 + (this.hasGun(s) ? 0.2 : -0.3) + this.rng.range(0, 0.3);
     if (vulture > 0.85 && d < 700) {
@@ -2528,6 +2616,7 @@ export class Sim {
         this.personMem(m, s).trust = clamp(this.personMem(m, s).trust + 0.15, -1, 1);
         m.morale = clamp(m.morale + 0.1, 0, 1);
         this.addLog('event', [s.id, m.id], `${s.first} shares ${itemName(it.id)} with ${m.first}.`);
+        scar(m, 'helped');
         return;
       }
     }
@@ -2574,13 +2663,194 @@ export class Sim {
     }
   }
 
+  // ================================================================ the mind: mood, whims, betrayal plots
+
+  /** The encounter dance: shout "Friendly?" from a distance and see how they take it. Returns true if the approach ended. */
+  private callOut(s: Survivor, o: Survivor): boolean {
+    if (o.convo || o.combat || s.convo) return false;
+    const rng = this.rng;
+    this.speak(s, rng.pick(['Friendly?', 'Hey! Friendly?', 'Friendly! Don\'t shoot!', 'Hello? I\'m friendly!', 'You friendly?']), true);
+    o.aware[s.id] = Math.max(o.aware[s.id] ?? 0, 1);
+    const mo = this.personMem(o, s);
+    mo.lastEncounterReal = this.now;
+    const T = o.traits;
+    const ok = T.sociability * 0.6 + mo.trust * 0.7 - T.caution * 0.4 - this.visibleThreat(s) * 0.45 + (o.group ? 0.1 : 0) + rng.range(0, 0.55);
+    if (ok > 0.2) {
+      this.speak(o, rng.pick(['Friendly! Come on.', 'Yeah, friendly. Slowly.', 'Friendly. Keep your hands where I can see them.', 'Friendly! Over here.']));
+      o.path = [];
+      o.busyUntil = this.now + 7000;
+      o.busyLabel = `Waiting for ${this.callName(o, s)}`;
+      o.heading = Math.atan2(s.y - o.y, s.x - o.x);
+      return false;
+    }
+    const armed = !!bestGun(o.inv, o.ammo);
+    if (armed && T.caution + o.fear * 0.5 > 0.6) {
+      this.speak(o, rng.pick(['Stay back! I\'m warning you!', 'Not one more step!', 'Turn around and walk away.', 'Don\'t come any closer!']), true);
+      // brave or desperate people push their luck; most don't
+      const push = s.traits.bravery * 0.6 - s.traits.caution * 0.4 + rng.range(0, 0.4) - this.visibleThreat(o) * 0.5;
+      if (push > 0.45) { this.think(s, 'Easy… I just want to talk.'); return false; }
+      this.think(s, 'Okay, okay. I\'m going.');
+      const a = Math.atan2(s.y - o.y, s.x - o.x);
+      const p = this.landNear(s.x + Math.cos(a) * 180, s.y + Math.sin(a) * 180);
+      this.setGoal(s, 'avoid', p.x, p.y, `Backing off from ${this.callName(s, o)}`, 1.3, o.id);
+      this.personMem(s, o).trust -= 0.1;
+      return true;
+    }
+    // they just bolt
+    this.speak(o, rng.pick(['…', 'No!', 'Leave me alone!']));
+    const a = Math.atan2(o.y - s.y, o.x - s.x) + rng.range(-0.5, 0.5);
+    const p = this.landNear(o.x + Math.cos(a) * 220, o.y + Math.sin(a) * 220);
+    this.setGoal(o, 'avoid', p.x, p.y, `Running from ${this.callName(o, s)}`, 1.6, s.id);
+    this.think(s, 'They ran. Fine.');
+    s.goal = null;
+    return true;
+  }
+
+  /** Re-evaluates who this person is right now: mood drifts, effective traits follow. */
+  private refreshMind(s: Survivor) {
+    const dtR = s.moodAt ? Math.min(10, (this.now - s.moodAt) / 1000) : 2;
+    s.moodAt = this.now;
+    const wasImpatient = s.mood.impatience > 0.65;
+    updateMood(s, this.rng, dtR);
+    s.gait = clamp(s.gait + this.rng.range(-0.03, 0.03), 0.86, 1.12);
+    const desperate = (s.water < 25 && this.count(s, 'drink') === 0 ? 0.6 : 0) + (s.food < 20 && this.count(s, 'food') === 0 ? 0.4 : 0);
+    s.traits = effectiveTraits(s, lifeValue(s, this.gearScore(s), this.gameTime), desperate, !!s.group);
+    if (!wasImpatient && s.mood.impatience > 0.65 && s.goal && ['travel', 'loot', 'water'].includes(s.goal.kind)) {
+      this.think(s, this.rng.pick(['Screw it. I\'m cutting straight across.', 'This is taking forever. Just go.', 'Enough creeping around.', 'I\'m wasting daylight. Move.']));
+      s.needPath = true;
+    }
+  }
+
+  /** Mood words for the survivor panel. */
+  moodOf(s: Survivor) {
+    return moodWords(s, lifeValue(s, this.gearScore(s), this.gameTime));
+  }
+
+  /** Out in the open with no cover close by. */
+  private exposed(s: Survivor) {
+    const i = tileIndexAt(s.x, s.y);
+    const g = this.world.ground[i];
+    if (this.world.road[i] || (g !== Ground.Field && g !== Ground.Grass && g !== Ground.Beach) || this.world.tree[i]) return false;
+    for (const [dx, dy] of [[16, 0], [-16, 0], [0, 16], [0, -16]]) {
+      const j = tileIndexAt(s.x + dx, s.y + dy);
+      if (this.world.ground[j] === Ground.Forest || this.world.bmap[j] || this.world.tree[j]) return false;
+    }
+    return true;
+  }
+
+  /** Sometimes you just stop for a minute. */
+  private whimBreather(s: Survivor) {
+    const p = (s.energy < 55 ? 0.15 : 0.04) + s.mood.boredom * 0.08 - s.fear * 0.1;
+    if (this.dark > 0.7 || !this.rng.chance(Math.max(0, p))) return false;
+    s.busyUntil = this.now + this.rng.range(8000, 25000);
+    s.busyLabel = this.rng.pick(['Taking a breather', 'Catching their breath', 'Sitting for a minute', 'Checking their gear']);
+    s.energy = Math.min(100, s.energy + 4);
+    if (this.rng.chance(0.4)) this.think(s, this.rng.pick(['Just a minute. Just one.', 'My legs are done.', 'Quiet out here. Almost nice.', 'What am I even doing…']));
+    return true;
+  }
+
+  /** Something caught their eye: a lonely building, a wrecked car, a hilltop with a view. */
+  private whim(s: Survivor, mk: (kind: GoalKind, x: number, y: number, label: string, score: number, target?: number) => Goal): Goal | null {
+    const m = s.mood;
+    const urge = 0.25 + m.curiosity * 0.55 + m.boredom * 0.4 + this.rng.range(0, 0.25) - s.traits.caution * 0.15;
+    const options: Goal[] = [];
+    // a hill with a view
+    const h0 = heightAt(this.world, s.x, s.y);
+    let hill: { x: number; y: number; h: number } | null = null;
+    for (let k = 0; k < 10; k++) {
+      const a = this.rng.range(0, Math.PI * 2), d = this.rng.range(80, 320);
+      const x = s.x + Math.cos(a) * d, y = s.y + Math.sin(a) * d;
+      const g = this.world.ground[tileIndexAt(x, y)];
+      if (g === Ground.Sea || g === Ground.Lake || g === Ground.River || g === Ground.Rock) continue;
+      const h = heightAt(this.world, x, y);
+      if (h > h0 + 14 && (!hill || h > hill.h)) hill = { x, y, h };
+    }
+    if (hill) options.push(mk('investigate', hill.x, hill.y, 'Climbing up for a look around', urge + (s.ambition?.kind === 'watcher' ? 0.2 : 0)));
+    // a lone building or a wreck that hasn't been checked
+    let best: { x: number; y: number; d: number; what: string } | null = null;
+    for (const b of this.world.buildings) {
+      if (b.settlement >= 0) continue;
+      const d = Math.hypot(b.x - s.x, b.y - s.y);
+      if (d < 40 || d > 380 || (s.mem.buildings[b.id] ?? -1) >= 0) continue;
+      if (!best || d < best.d) best = { x: b.x, y: b.y, d, what: 'a lone building' };
+    }
+    if (!best) {
+      for (const p of this.world.props) {
+        if (p.kind !== 'wreckCar' && p.kind !== 'wreckTruck') continue;
+        const d = Math.hypot(p.x - s.x, p.y - s.y);
+        if (d < 40 || d > 300) continue;
+        if (!best || d < best.d) best = { x: p.x, y: p.y, d, what: p.kind === 'wreckCar' ? 'a wrecked car' : 'a wrecked truck' };
+      }
+    }
+    if (best) options.push(mk('investigate', best.x, best.y, `Checking out ${best.what}`, urge + s.traits.greed * 0.2));
+    if (!options.length) return null;
+    return this.rng.pick(options);
+  }
+
+  /** After a friendly chat a crooked, armed person may decide the other's gear is worth a bullet in the back. */
+  private considerBackstab(s: Survivor, o: Survivor) {
+    if (!s.alive || !o.alive || (s.group && s.group === o.group)) return;
+    const T = s.traits;
+    const crooked = T.greed * (1 - T.honesty);
+    const envy = clamp((this.gearScore(o) - this.gearScore(s)) / 6, 0, 1);
+    const gun = !!bestGun(s.inv, s.ammo);
+    if (!gun && bestMelee(s.inv).dmg < 30) return;
+    const p = crooked * 0.55 + envy * 0.25 + (s.ambition?.kind === 'bandit' ? 0.2 : 0) - (this.visibleThreat(o) > 0.45 && !gun ? 0.3 : 0) - 0.12;
+    if (this.rng.next() >= p) return;
+    s.plot = { target: o.id, at: this.now + this.rng.range(2500, 8000), kind: 'shoot' };
+  }
+
+  /** A crooked group mate eyes the rare thing someone just found. */
+  private mateCovets(finder: Survivor, item: string) {
+    for (const m of this.mates(finder)) {
+      if (m.plot || Math.hypot(m.x - finder.x, m.y - finder.y) > 50) continue;
+      const crooked = m.traits.greed * (1 - m.traits.honesty);
+      const armed = !!bestGun(m.inv, m.ammo) || bestMelee(m.inv).dmg >= 30;
+      if (!armed || this.rng.next() >= crooked * 0.9 + (m.morale < 0.3 ? 0.1 : 0) - 0.08) continue;
+      m.plot = { target: finder.id, at: this.now + this.rng.range(4000, 20000), kind: 'rob' };
+      this.think(m, `${itemName(item)}… that should be mine.`);
+      return;
+    }
+  }
+
+  /** Carry out a betrayal that was decided earlier, once the moment is right. */
+  private runPlot(s: Survivor): boolean {
+    const p = s.plot;
+    if (!p || this.now < p.at) return false;
+    s.plot = undefined;
+    const o = this.survivors[p.target];
+    if (!o?.alive || o.convo || s.convo || s.combat) return false;
+    const d = Math.hypot(o.x - s.x, o.y - s.y);
+    if (d > (p.kind === 'shoot' ? 60 : 45) || (s.aware[o.id] ?? 0) < 0.5) return false;
+    const where = this.placeName(s.x, s.y);
+    const mo = this.personMem(o, s);
+    mo.trust = -1;
+    if (!o.grudges.includes(s.id)) o.grudges.push(s.id);
+    scar(o, 'betrayed');
+    this.personMem(s, o).trust = -0.6;
+    if (p.kind === 'shoot') {
+      mo.note = 'shot me in the back';
+      this.think(s, this.rng.pick(['Nothing personal.', 'Sorry, friend.', 'Should have kept walking faster.', 'That gear is wasted on you.']));
+      this.addLog('combat', [s.id, o.id], `${s.first} waits for ${o.first} to turn away after their friendly chat near ${where}, then attacks.`);
+      this.startFight(s, o.id, false, 'betrayal');
+    } else {
+      mo.note = 'turned on me';
+      if (s.group) this.leaveGroup(s, `turned on ${o.first}`, true);
+      this.addLog('event', [s.id, o.id], `${s.first} turns on group mate ${o.first} near ${where}.`);
+      this.startHoldup(s, o);
+    }
+    return true;
+  }
+
   /** A greedy, dishonest member may rob a sleeping companion and vanish. */
   private maybeBetray(s: Survivor): boolean {
     const T = s.traits;
-    if (!s.group || T.honesty > 0.4 || T.greed < 0.55 || !this.rng.chance(0.025)) return false;
-    const victim = this.mates(s).find((m) => m.busyLabel === 'Sleeping' && this.now < m.busyUntil && Math.hypot(m.x - s.x, m.y - s.y) < 30
-      && this.gearScore(m) > this.gearScore(s) + 1);
+    if (!s.group || T.honesty > 0.45 || T.greed < 0.5 || !this.rng.chance(0.03)) return false;
+    const desperate = (s.water < 25 && this.count(s, 'drink') === 0) || (s.food < 20 && this.count(s, 'food') === 0);
+    const victim = this.mates(s).find((m) => this.now < m.busyUntil && Math.hypot(m.x - s.x, m.y - s.y) < 30
+      && (m.busyLabel === 'Sleeping' || this.rng.chance(0.2)) && (this.gearScore(m) > this.gearScore(s) + 1 || desperate));
     if (!victim) return false;
+    const asleep = victim.busyLabel === 'Sleeping';
     const pile = [...victim.inv];
     const taken = this.takeItems(s, pile).slice(0, 4);
     victim.inv = victim.inv.filter((it) => !s.inv.includes(it));
@@ -2592,11 +2862,14 @@ export class Sim {
     this.setGoal(s, 'avoid', p.x, p.y, 'Slipping away', 1.5, victim.id);
     this.think(s, `Sorry, ${victim.first}. It's every man for himself out here.`);
     this.personMem(s, victim).trust = -0.5;
-    this.addLog('event', [s.id, victim.id], `${s.first} quietly robs a sleeping ${victim.first} (${taken.map(itemName).join(', ')}) and slips away.`);
+    this.addLog('event', [s.id, victim.id], asleep
+      ? `${s.first} quietly robs a sleeping ${victim.first} (${taken.map(itemName).join(', ')}) and slips away.`
+      : `${s.first} grabs ${taken.map(itemName).join(', ')} from ${victim.first}'s pack while they're busy, and runs.`);
+    if (!asleep) this.onWake(victim, true);
     return true;
   }
 
-  private onWake(s: Survivor) {
+  private onWake(s: Survivor, awake = false) {
     if (s.betrayedBy < 0) return;
     const t = this.survivors[s.betrayedBy];
     s.betrayedBy = -1;
@@ -2606,9 +2879,10 @@ export class Sim {
     if (!s.grudges.includes(t.id)) s.grudges.push(t.id);
     s.fear = clamp(s.fear + 0.2, 0, 1);
     s.morale = clamp(s.morale - 0.3, 0, 1);
+    scar(s, 'betrayed');
     if (s.group) this.leaveGroup(s, 'the group fell apart', true);
     this.think(s, thought(this.rng, 'betrayed'));
-    this.addLog('event', [s.id, t.id], `${s.first} wakes to find their pack lighter and ${t.first} gone.`);
+    this.addLog('event', [s.id, t.id], awake ? `${s.first} turns round to see ${t.first} running off with their things.` : `${s.first} wakes to find their pack lighter and ${t.first} gone.`);
     s.nextAmbitionCheck = 0;
   }
 
@@ -2630,6 +2904,7 @@ export class Sim {
       b.fear = clamp(b.fear + 0.35, 0, 1);
       b.morale = clamp(b.morale - 0.25, 0, 1);
       b.mem.avoid.push({ x: b.x, y: b.y, r: 160, until: this.gameTime + 3600 * 8, why: `${a.first} robbed me here` });
+      scar(b, 'robbed');
       b.nextAmbitionCheck = 0;
     };
     if (this.hasWeapon(b) || helpers > 0) {
@@ -2780,6 +3055,7 @@ export class Sim {
       if (s.goal?.kind === 'fight') s.goal = null;
       s.fear ??= 0.25; s.morale ??= 0.5; s.ambition ??= null; s.group ??= 0; s.grudges ??= []; s.betrayedBy ??= -1; s.nextAmbitionCheck = 0;
       if (s.group && !this.groups.has(s.group)) s.group = 0;
+      s.base ??= { ...s.traits }; s.mood ??= newMood(this.rng); s.gait ??= 1; s.moodAt = 0; s.whimAt = this.rng.range(10000, 60000); s.plot = undefined;
     }
   }
 }

@@ -16,6 +16,26 @@ in a persistent world.
 - **Admin console (hidden):** long-press the clock (or press `` ` `` on a keyboard). Loot zone overlay,
   loot tier gradient, zone painting, loot table editor, loot amount and respawn controls.
 
+## Version 7 (an unpredictable, human mind)
+- **Personality is a baseline, not a script.** Each moment a survivor acts on *effective* traits: their archetype
+  pushed around by fear, adrenaline, impatience, boredom, curiosity, a slowly drifting nerve, how much gear and
+  time alive they stand to lose, and how desperate they are. A hermit who has crept along tree lines for an hour
+  gets fed up and jogs straight across the field; a daredevil with a full kit plays it careful.
+- **Whims:** something catches their eye (a lone building, a wrecked car), they climb a hill to scan the horizon,
+  or they sit down for a breather or to check their gear.
+- **Choices with chance in them:** between options that are about as good, mood decides. Agitated, bored or
+  impatient people are the least predictable; urgent needs still come first.
+- **People change:** being robbed makes people meaner and warier, betrayal makes them distrust everyone, being
+  helped softens them, and killing for loot hardens them. These scars carry across lives.
+- **Betrayal, DayZ style:** a friendly chat can end with a bullet in the back; a group mate can turn on you over
+  a rare find; desperate or crooked mates grab things from your pack while you're busy, not only while you sleep.
+- **The encounter dance:** people freeze and watch a stranger before deciding, call out "Friendly?" from a
+  distance, and get waved in, warned off at gunpoint, or watch them bolt.
+- **Even the brave can panic:** close gunfire can send anyone diving for cover.
+- **Less robotic movement:** nervous people sprint across exposed ground, everyone stops now and then to look
+  back or listen, and each person's stride varies.
+- The survivor panel shows their baseline personality plus how they feel right now (bored, impatient, jumpy...).
+
 ## Version 6
 - **Team colours:** every team gets its own colour on the map dots and name labels, for as long as each member stays.
 - **The north-west is harsher:** colder the further you go (you need real winter gear), wolf packs in the wild
