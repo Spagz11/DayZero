@@ -101,7 +101,7 @@ function wantText(ids: string[]): string {
     const d = ITEM_BY_ID[ids[0]];
     return d?.cat === 'weapon' ? (ids.every((i) => GUNS[i]) ? 'a gun' : 'a weapon') : d?.cat === 'food' ? 'food' : d?.cat === 'backpack' ? 'a backpack' : 'supplies';
   }
-  const one = (id: string) => { const n = itemName(id).toLowerCase(); return id === 'nails' || id === 'planks' || id === 'logs' ? n : /^[aeiou]/.test(n) ? `an ${n}` : `a ${n}`; };
+  const one = (id: string) => { const n = itemName(id).toLowerCase(); return id === 'nails' || id === 'planks' || id === 'logs' || id === 'wire' ? n.replace(/^box of /, '') : id === 'wire' ? n : /^[aeiou]/.test(n) ? `an ${n}` : `a ${n}`; };
   return ids.length === 1 ? one(ids[0]) : ids.slice(0, -1).map(one).join(', ') + ' or ' + one(ids[ids.length - 1]);
 }
 
