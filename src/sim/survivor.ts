@@ -194,6 +194,10 @@ export interface Survivor {
   /** set when robbed while asleep; discovered on waking */
   betrayedBy: number;
   nextAmbitionCheck: number; // real ms
+  /** an urgent need that has put the plan on hold */
+  onHold?: 'food' | 'water' | 'bandage' | 'warmth' | 'sleep';
+  /** something found by luck that might change their plans */
+  lucky?: string;
   // ---- Stage 3
   bleeding: number; // health lost per second
   infection: number; // 0..1

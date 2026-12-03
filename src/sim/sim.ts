@@ -3,7 +3,7 @@
 // survivor noticed someone (sight / hearing) and chose to do something about it.
 
 import { MAP_METERS, MAP_TILES, NAV_CELL, NAV_GRID, SURVIVOR_COUNT, TILE, TIME_SCALE } from '../config';
-import { ITEM_BY_ID, itemName } from '../loot/items';
+import { ITEMS, ITEM_BY_ID, itemName } from '../loot/items';
 import { spawnLoot } from '../loot/spawn';
 import type { AdminConfig } from '../loot/zones';
 import { Rng, clamp } from '../rng';
@@ -11,6 +11,7 @@ import { CLOTHES, capacity, fits, itemSize, used, worn } from './inventory';
 import { CAR_MODELS, PARTS, VEHICLE_TARGET, carPath, driveStep, missing, partName, runs, spawnVehicle, type PartId, type Vehicle } from './vehicles';
 import { PART_NAMES, advance, done as baseDone, layout, locked as baseLocked, partPos, progress as baseProgress, recipe, totalNeeds, type Base, type BaseKind } from './bases';
 import { spawnAllLoot } from '../loot/spawn';
+import { buildingAffinity, placeAffinity, type PlanStep } from './plans';
 import { effectiveTraits, excite, lifeValue, moodWords, newMood, scar, updateMood } from './mind';
 import { heightAt, lineOfSight, tileIndexAt } from '../world/los';
 import { navAStar } from '../world/gen';
@@ -21,7 +22,7 @@ import {
   ARCHETYPES, AmbitionKind, Goal, GoalKind, PersonMemory, Survivor, emptyMemory, fullName, makeTraits, routeFor,
 } from './survivor';
 import { Hotspot, analyseTerrain } from './tactics';
-import { BOX_ROUNDS, GunDef, bestGun, bestMelee } from './weapons';
+import { BOX_ROUNDS, GUNS, GunDef, MELEE, bestGun, bestMelee } from './weapons';
 import { Horde, Zombie } from './zombies';
 
 export interface Group {
@@ -89,6 +90,20 @@ const PACE_SPEED = { still: 0, crouch: 1.1, walk: 1.6, jog: 4.6, sprint: 6.3 };
 export interface Crash { id: number; x: number; y: number; t: number; heading: number; loot: LootItem[] }
 export interface Fire { x: number; y: number; until: number; owner: number }
 const GUNS_BY_CAL: Record<string, string[]> = { ammo9: ['makarov'], ammo12: ['shotgun'], ammo762: ['mosin', 'sks', 'akm', 'svd'] };
+const GUN_IDS = Object.keys(GUNS);
+const MELEE_IDS = Object.keys(MELEE).filter((id) => MELEE[id].dmg >= 25);
+const PACK_IDS = ITEMS.filter((i) => i.cat === 'backpack').map((i) => i.id);
+const FOOD_IDS = ITEMS.filter((i) => i.cat === 'food').map((i) => i.id);
+const WARM_IDS = Object.keys(CLOTHES).filter((id) => CLOTHES[id][0] >= 1);
+/** "nails", "an axe or a hatchet", "a gun" */
+function wantText(ids: string[]): string {
+  if (ids.length > 4) {
+    const d = ITEM_BY_ID[ids[0]];
+    return d?.cat === 'weapon' ? (ids.every((i) => GUNS[i]) ? 'a gun' : 'a weapon') : d?.cat === 'food' ? 'food' : d?.cat === 'backpack' ? 'a backpack' : 'supplies';
+  }
+  const one = (id: string) => { const n = itemName(id).toLowerCase(); return id === 'nails' || id === 'planks' || id === 'logs' ? n : /^[aeiou]/.test(n) ? `an ${n}` : `a ${n}`; };
+  return ids.length === 1 ? one(ids[0]) : ids.slice(0, -1).map(one).join(', ') + ' or ' + one(ids[ids.length - 1]);
+}
 
 export class Sim {
   world: WorldData;
@@ -866,7 +881,9 @@ export class Sim {
     if (this.runPlot(s)) return;
 
     const g = s.goal;
-    const needyNow = (s.water < 38 && this.count(s, 'drink') === 0) || (s.food < 32 && this.count(s, 'food') === 0) || s.energy < 15;
+    this.checkHold(s);
+    const urgent = s.onHold;
+    const needyNow = !!urgent || (s.water < 38 && this.count(s, 'drink') === 0) || (s.food < 32 && this.count(s, 'food') === 0) || s.energy < 15;
     // long stake-outs: keep at it until the time is up or needs win
     if (g && (g.kind === 'overwatch' || g.kind === 'ambush' || g.kind === 'holdout')) {
       if ((g.until && this.now > g.until) || needyNow || (this.dark > 0.85 && g.kind !== 'holdout')) {
@@ -974,7 +991,12 @@ export class Sim {
     }
 
     // Commitment: a task already under way stays a candidate (people finish what they started)
-    if (g && !reactive && ['loot', 'water', 'travel', 'rest', 'wander', 'work', 'repair', 'refuel', 'drive'].includes(g.kind) && !cands.some((c) => c.kind === g.kind && c.target === g.target)) {
+    // an urgent need breaks off whatever the plan had them doing
+    const planGoal = g && ['work', 'repair', 'refuel', 'drive', 'travel', 'wander', 'ambush', 'overwatch', 'hunt', 'holdout'].includes(g.kind);
+    if (urgent && planGoal) {
+      for (const c of cands) if (c.kind === 'travel' && urgent !== 'food') c.score *= 0.5;
+    }
+    if (g && !reactive && !(urgent && planGoal) && ['loot', 'water', 'travel', 'rest', 'wander', 'work', 'repair', 'refuel', 'drive'].includes(g.kind) && !cands.some((c) => c.kind === g.kind && c.target === g.target)) {
       const stillValid = g.kind !== 'loot' || !(s.mem.buildings[g.target!] >= 0 && this.gameTime - s.mem.buildings[g.target!] < 3600 * 8);
       const same = cands.find((c) => c.kind === g.kind);
       if (stillValid) cands.push({ ...g, score: same ? same.score : 0.5 });
@@ -997,7 +1019,7 @@ export class Sim {
     }
     // Hysteresis: keep doing the current thing unless something is clearly better.
     if (g && g.kind === best.kind && g.target === best.target) return;
-    if (g && !reactive) {
+    if (g && !reactive && !(urgent && planGoal)) {
       const cur = cands.find((c) => c.kind === g.kind && c.target === g.target);
       const progress = Math.hypot(g.x - s.x, g.y - s.y) < 60 ? 0.25 : 0;
       if (cur && cur.score + 0.3 + progress > best.score) return;
@@ -1238,6 +1260,7 @@ export class Sim {
 
   private bestLootTarget(s: Survivor) {
     let best: { b: Building; x: number; y: number; label: string } | null = null, bs = 0;
+    const want = this.currentWant(s);
     for (const key in s.mem.buildings) {
       const id = +key;
       const last = s.mem.buildings[id];
@@ -1251,13 +1274,13 @@ export class Sim {
       const hungry = (s.food < 45 && this.count(s, 'food') === 0) || (s.water < 45 && this.count(s, 'drink') === 0);
       if (hungry) v *= ['house', 'woodHouse', 'apartment', 'shop'].includes(b.type) ? 2 : 0.4;
       if (s.archetype === 'Woodsman' && (b.type === 'huntingStand' || b.type === 'huntingShack')) v *= 2;
-      if (s.ambition?.kind === 'mechanic' && ['garage', 'garageRow', 'factory', 'warehouse', 'fuelStation', 'tractorShed'].includes(b.type)) v *= 3;
-      if (s.ambition?.kind === 'builder' && ['shed', 'barn', 'warehouse', 'factory', 'tractorShed', 'garage', 'garageRow', 'cowshed', 'huntingShack'].includes(b.type)) v *= this.builderShort(s) ? 4.5 : 2;
+      // looking for something in particular: the kind of building that tends to have it
+      if (want) v *= Math.max(...want.items.slice(0, 6).map((id) => buildingAffinity(id, b.type))) ** (want.urgent ? 1.2 : 1);
       if (b.doorOpen && Math.hypot(bx - s.x, by - s.y) < 40) v *= 0.4; // they can see it's been opened
       const score = v / (1 + d / 70);
       if (score > bs) {
         bs = score;
-        best = { b, x: bx, y: by, label: `Searching ${aTypeLabel(b.type)} in ${this.placeName(bx, by)}` };
+        best = { b, x: bx, y: by, label: `Searching ${aTypeLabel(b.type)} in ${this.placeName(bx, by)}${want ? ` for ${want.text}` : ''}` };
       }
     }
     return best;
@@ -1288,6 +1311,7 @@ export class Sim {
     const T = s.traits;
     const ambition = clamp(0.25 + this.gearScore(s) / 10 + T.bravery * 0.35 + (s.lives - 1) * 0.1, 0, 1.6);
     const cur = this.settlementOf(s.x, s.y);
+    const want = this.currentWant(s);
     let best = -1, bs = 0;
     this.world.settlements.forEach((st, i) => {
       if (i === cur) return;
@@ -1301,8 +1325,8 @@ export class Sim {
       if (need > 0) v *= st.kind === 'town' || st.kind === 'village' ? 1 + need * 2 : 1 - need * 0.8;
       if (s.archetype === 'Hermit' && (st.kind === 'town' || st.kind === 'military')) v *= 0.4;
       // car parts and building supplies live in sheds, garages and barns
-      if (s.ambition?.kind === 'mechanic' && (st.kind === 'industrial' || st.kind === 'farm' || st.kind === 'village')) v *= 1.8;
-      if (s.ambition?.kind === 'builder' && (st.kind === 'industrial' || st.kind === 'farm' || st.kind === 'village')) v *= this.builderShort(s) ? (st.kind === 'village' ? 1.6 : 2.8) : st.kind === 'village' ? 1 : 1.6;
+      // the next thing on the shopping list decides what kind of place is worth the walk
+      if (want) v *= Math.max(...want.items.slice(0, 6).map((id) => placeAffinity(id, st.kind)));
       const last = s.mem.settlements[i];
       if (last !== undefined) v *= clamp((this.gameTime - last) / (3600 * 12), 0.08, 1);
       if (s.mem.tips[i] && this.gameTime - s.mem.tips[i] < 3600 * 10) v *= 1.6;
@@ -1734,10 +1758,16 @@ export class Sim {
   /** Choose what to take, the way a player would: needs first, then upgrades, then valuables. */
   private takeItems(s: Survivor, pile: LootItem[]): string[] {
     const taken: string[] = [];
+    // everything still needed anywhere in the plan's queue (and whatever they're desperate for)
+    const planned = new Set<string>();
+    for (const st of this.ambitionSteps(s)) if (!st.done && st.need) for (const id of st.need) planned.add(id);
+    const cur = this.currentWant(s);
+    if (cur?.urgent) for (const id of cur.items) planned.add(id);
     const want = (id: string): number => {
       const d = ITEM_BY_ID[id];
       if (!d) return 0;
       const T = s.traits;
+      if (planned.has(id) && !(d.cat === 'backpack' && (d.capacity ?? 0) <= Math.max(0, ...s.inv.map((i) => ITEM_BY_ID[i.id]?.capacity ?? 0)))) return 11;
       switch (d.cat) {
         case 'food': return this.count(s, 'food') < 4 ? 10 : this.count(s, 'food') < 6 + s.traits.greed * 4 ? 1.6 : 0;
         case 'drink': return this.count(s, 'drink') < 3 ? 10 : this.count(s, 'drink') < 5 ? 1.6 : 0;
@@ -1793,6 +1823,7 @@ export class Sim {
       taken.push(it.id);
     }
     this.convertAmmo(s);
+    this.luckyFind(s, taken, cur);
     return taken;
   }
 
@@ -2554,13 +2585,15 @@ export class Sim {
     const T = s.traits;
     const weapon = this.hasWeapon(s), pack = this.hasPack(s), gear = this.gearScore(s);
     const grudge = s.grudges.find((id) => this.survivors[id]?.alive);
+    const lucky = s.lucky;
+    s.lucky = undefined;
     let kind: AmbitionKind;
     if (grudge !== undefined && T.bravery > 0.5 && (weapon || T.bravery > 0.78)) kind = 'revenge';
     else if (!pack && gear < 2.5) kind = 'gearUp';
     else if ((weapon || bestMelee(s.inv).dmg >= 30) && T.greed * (1 - T.honesty) > 0.22) kind = 'bandit';
-    else if (this.mechanicTarget(s) >= 0 && this.roll(s, 1) < 0.3 + T.greed * 0.25 + (s.ambition?.kind === 'mechanic' ? 0.5 : 0)) kind = 'mechanic';
+    else if (this.mechanicTarget(s) >= 0 && this.roll(s, 1) < 0.3 + T.greed * 0.25 + (s.ambition?.kind === 'mechanic' ? 0.5 : 0) + (lucky && ITEM_BY_ID[lucky]?.cat === 'part' ? 0.4 : 0)) kind = 'mechanic';
     else if (s.home >= 0 && this.homeOf(s)) kind = 'builder';
-    else if ((!s.group || this.groupOf(s)?.leader === s.id) && gear >= 2 && this.roll(s, 2) < (['Hermit', 'Paranoid', 'Woodsman'].includes(s.archetype) ? 0.6 : 0.2) + T.caution * 0.2) kind = 'builder';
+    else if ((!s.group || this.groupOf(s)?.leader === s.id) && gear >= 2 && this.roll(s, 2) < (['Hermit', 'Paranoid', 'Woodsman'].includes(s.archetype) ? 0.6 : 0.2) + T.caution * 0.2 + (s.ambition?.kind === 'builder' ? 0.5 : 0) + (lucky === 'axe' || lucky === 'handsaw' || lucky === 'codelock' ? 0.35 : 0)) kind = 'builder';
     else if (!pack || gear < 2.5) kind = 'gearUp';
     else if (s.archetype === 'Woodsman') kind = 'woodsman';
     else if (s.archetype === 'Good Samaritan') kind = 'samaritan';
@@ -2636,21 +2669,35 @@ export class Sim {
     } as Record<AmbitionKind, string>)[kind]);
   }
 
-  /** The plan as steps, for the UI. */
-  ambitionSteps(s: Survivor): { text: string; done: boolean }[] {
+  /** The plan as an ordered queue of steps. Steps with `need` are shopping-list items: the first
+   *  unfinished one decides where the survivor goes looking. */
+  ambitionSteps(s: Survivor): PlanStep[] {
     const a = s.ambition;
     if (!a) return [];
     const weapon = this.hasWeapon(s), pack = this.hasPack(s);
     const fed = this.count(s, 'food') >= 2 && this.count(s, 'drink') >= 1;
+    const gun = this.hasGun(s);
     const g = s.goal;
     switch (a.kind) {
-      case 'gearUp': return [{ text: 'Find a backpack', done: pack }, { text: 'Find a weapon', done: weapon }, { text: 'Stock up on food and water', done: fed }];
+      case 'gearUp': return [
+        { text: 'Find a backpack', done: pack, need: PACK_IDS },
+        { text: 'Find a weapon', done: weapon, need: [...MELEE_IDS, ...GUN_IDS] },
+        { text: 'Stock up on food and water', done: fed, need: this.count(s, 'food') < 2 ? FOOD_IDS : undefined },
+      ];
       case 'military': {
         const st = this.world.settlements[a.target];
         const there = st && Math.hypot(st.x - s.x, st.y - s.y) < st.r;
-        return [{ text: 'Gear up first', done: this.gearScore(s) >= 3 }, { text: `Get to ${st?.name ?? 'the base'}`, done: there }, { text: 'Search the barracks and tents', done: false }];
+        return [
+          { text: 'Find a weapon first', done: weapon, need: [...MELEE_IDS, ...GUN_IDS] },
+          { text: `Get to ${st?.name ?? 'the base'}`, done: there },
+          { text: 'Search the barracks and tents for a gun', done: gun, need: GUN_IDS },
+        ];
       }
-      case 'bandit': return [{ text: 'Get a gun', done: weapon }, { text: 'Find a spot overlooking a water pump', done: g?.kind === 'ambush' && !!g.arrived }, { text: 'Wait for someone to come for water', done: false }];
+      case 'bandit': return [
+        { text: 'Get a gun', done: gun || bestMelee(s.inv).dmg >= 30, need: GUN_IDS },
+        { text: 'Find a spot overlooking a water pump', done: g?.kind === 'ambush' && !!g.arrived },
+        { text: 'Wait for someone to come for water', done: false },
+      ];
       case 'watcher': {
         const h = this.hotspots[a.target];
         return [{ text: `Find high ground over ${h?.name ?? 'a town'}`, done: g?.kind === 'overwatch' && !!g.arrived }, { text: 'Watch, and stay unseen', done: false }];
@@ -2658,44 +2705,103 @@ export class Sim {
       case 'revenge': {
         const t = this.survivors[a.target];
         const m = s.mem.people[a.target];
-        return [{ text: weapon ? 'Armed' : 'Get a weapon', done: weapon }, { text: `Track down ${t?.first}`, done: (s.aware[a.target] ?? 0) >= 1 }, { text: 'Make them pay', done: false }].concat(
+        return [{ text: weapon ? 'Armed' : 'Get a weapon', done: weapon, need: GUN_IDS }, { text: `Track down ${t?.first}`, done: (s.aware[a.target] ?? 0) >= 1 }, { text: 'Make them pay', done: false }].concat(
           m ? [{ text: `Last seen near ${this.placeName(m.lastX, m.lastY)}`, done: false }] : []);
       }
       case 'company': return [{ text: 'Find someone trustworthy', done: !!s.group }, { text: 'Stick together', done: false }];
-      case 'woodsman': return [{ text: 'Head into the forest', done: this.world.ground[tileIndexAt(s.x, s.y)] === Ground.Forest }, { text: 'Use the hunting camps', done: false }];
+      case 'woodsman': return [
+        { text: 'Get a knife or an axe', done: this.has(s, (id) => id === 'knife' || id === 'axe' || id === 'hatchet'), need: ['knife', 'hatchet', 'axe'] },
+        { text: 'Head into the forest', done: this.world.ground[tileIndexAt(s.x, s.y)] === Ground.Forest },
+        { text: 'Use the hunting camps', done: false },
+      ];
       case 'settle': {
         const b = this.world.buildings[a.target];
         return [{ text: b ? `Get to the ${typeLabel(b.type)}` : 'Find a quiet house near water', done: !!b && Math.hypot(b.x - s.x, b.y - s.y) < 20 }, { text: 'Stock it and hold out', done: false }];
       }
-      case 'samaritan': return [{ text: 'Carry spare water', done: this.count(s, 'drink') >= 2 }, { text: 'Help anyone in need', done: false }];
+      case 'samaritan': return [
+        { text: 'Carry spare water', done: this.count(s, 'drink') >= 2 },
+        { text: 'Carry bandages', done: this.has(s, (id) => id === 'bandage' || id === 'rag'), need: ['bandage', 'rag'] },
+        { text: 'Help anyone in need', done: false },
+      ];
       case 'mechanic': {
         const v = this.vehicles.find((x) => x.id === a.target);
         if (!v) return [];
         const miss = missing(v);
-        const steps = (['sparkplug', 'carbattery', 'radiator'] as PartId[]).map((p) => ({ text: v.parts[p] ? `${partName(p)} fitted` : this.has(s, (id) => id === p) ? `Fit the ${partName(p)} (found)` : `Find a ${partName(p)}`, done: v.parts[p] }));
-        steps.push({ text: miss.includes('fuel') ? (this.has(s, (id) => id === 'jerrycan') ? 'Fill the jerry can and fuel it' : 'Find a jerry can for fuel') : 'Fuelled', done: !miss.includes('fuel') });
+        const steps: PlanStep[] = (['sparkplug', 'carbattery', 'radiator'] as PartId[]).map((p) => ({
+          text: v.parts[p] ? `${partName(p)} fitted` : this.has(s, (id) => id === p) ? `Fit the ${partName(p)} (found)` : `Find a ${partName(p)}`,
+          done: v.parts[p] || this.has(s, (id) => id === p), need: [p],
+        }));
+        const can = this.has(s, (id) => id === 'jerrycan');
+        steps.push({ text: miss.includes('fuel') ? (can ? 'Fill the jerry can and fuel it' : 'Find a jerry can for fuel') : 'Fuelled', done: !miss.includes('fuel') || can, need: ['jerrycan'] });
         steps.push({ text: miss.includes('water') ? 'Fill the radiator with water' : 'Radiator full', done: !miss.includes('water') });
-        steps.push({ text: 'Drive', done: s.car === v.id });
+        steps.push({ text: 'Fit everything and drive', done: s.car === v.id });
         return steps;
       }
       case 'builder': {
         const h = this.homeOf(s);
-        if (!h) return [
-          { text: 'Get an axe or hatchet', done: this.canChop(s) },
-          { text: 'Find a box of nails', done: this.has(s, (id) => id === 'nails') },
-          { text: 'Pick a spot and start building', done: false },
+        const tools: PlanStep[] = [
+          { text: 'Find an axe or hatchet to fell trees', done: this.canChop(s), need: ['hatchet', 'axe'] },
+          { text: 'Find a hammer (or use the hatchet)', done: this.canNail(s), need: ['hammer', 'hatchet'] },
+          { text: 'Find a hand saw for planks', done: this.has(s, (id) => id === 'handsaw'), need: ['handsaw'] },
         ];
+        if (!h) return [...tools, { text: 'Pick a spot and found the base', done: false }];
         const need = totalNeeds(h);
         return [
+          ...tools.filter((t) => !t.done),
+          { text: 'Find nails', done: need.nails === 0 || !!this.nailsLeft(s), need: ['nails'] },
           { text: `Chop and haul logs (${h.logs} on site)`, done: need.logs <= h.logs },
           { text: `Saw planks (${h.planks} bundles)`, done: need.planks <= h.planks },
-          { text: 'Nails, wire and a lock for the door', done: need.wireN === 0 && need.lockN === 0 },
+          { text: 'Find metal wire for the door hinges', done: need.wireN === 0 || this.has(s, (id) => id === 'wire'), need: ['wire'] },
+          { text: 'Find a code lock for the door', done: need.lockN === 0 || this.has(s, (id) => id === 'codelock'), need: ['codelock'] },
           { text: `Build it (${Math.round(baseProgress(h) * 100)}%)`, done: baseDone(h) },
           { text: `Stock the stash (${h.stash.length} items)`, done: h.stash.length >= 6 },
         ];
       }
     }
     return [];
+  }
+
+  /** What they're out looking for right now: survival first, then the next item on the plan. */
+  currentWant(s: Survivor): { items: string[]; text: string; urgent: boolean } | null {
+    const u = this.urgentNeed(s);
+    if (u === 'food') return { items: FOOD_IDS, text: 'food', urgent: true };
+    if (u === 'bandage') return { items: ['bandage', 'rag'], text: 'something to stop the bleeding', urgent: true };
+    if (u === 'warmth') return { items: WARM_IDS, text: 'warm clothes', urgent: true };
+    if (u) return null; // thirst and exhaustion are handled by pumps and rest, not loot
+    for (const st of this.ambitionSteps(s)) {
+      if (st.done) continue;
+      if (!st.need) return null; // the next step is an action, not a search
+      return { items: st.need, text: wantText(st.need), urgent: false };
+    }
+    return null;
+  }
+
+  /** Needs that override any plan: starving, parched, bleeding out, freezing, exhausted. */
+  urgentNeed(s: Survivor): 'food' | 'water' | 'bandage' | 'warmth' | 'sleep' | null {
+    if (s.water < 20 && this.count(s, 'drink') === 0) return 'water';
+    if (s.food < 20 && this.count(s, 'food') === 0) return 'food';
+    if (s.bleeding > 0 && !this.has(s, (id) => id === 'bandage' || id === 'rag')) return 'bandage';
+    if (s.warmth < 25) return 'warmth';
+    if (s.energy < 10) return 'sleep';
+    return null;
+  }
+
+  /** Put the plan on hold (or pick it back up) as urgent needs come and go. */
+  private checkHold(s: Survivor) {
+    const u = this.urgentNeed(s);
+    const prev = s.onHold ?? null;
+    if (u === prev) return;
+    s.onHold = u ?? undefined;
+    if (!s.ambition) return;
+    if (u && !prev) {
+      const step = this.ambitionSteps(s).find((x) => !x.done);
+      const what = { food: 'food', water: 'water', bandage: 'a bandage', warmth: 'warmth', sleep: 'sleep' }[u];
+      const forget = step?.need ? `Forget the ${wantText(step.need)}. ` : 'That can wait. ';
+      this.think(s, forget + ({ food: 'I need to eat. Now.', water: 'Water. I need water first.', bandage: 'I\'m bleeding. Stop the bleeding first.', warmth: 'Freezing… get warm or die.', sleep: 'Can\'t keep my eyes open.' }[u]));
+      this.addLog('event', [s.id], `${s.first} puts their plan on hold: they need ${what}.`);
+    } else if (!u && prev) {
+      this.think(s, this.rng.pick(['Better. Back to it.', 'Right. Where was I?', 'Okay. Back to the plan.']));
+    }
   }
 
   /** Extra goal candidates driven by the long-term aim and by groups. */
@@ -3095,10 +3201,33 @@ export class Sim {
 
   // ================================================================ bases
 
-  /** A builder missing something essential: nails, a saw, something to chop or hammer with. */
-  private builderShort(s: Survivor) {
-    if (s.ambition?.kind !== 'builder') return false;
-    return !this.nailsLeft(s) || !this.canChop(s) || !this.canNail(s) || !this.has(s, (id) => id === 'handsaw');
+  /** Went looking for one thing, found another: sometimes that changes the plan. */
+  private luckyFind(s: Survivor, taken: string[], cur: { items: string[]; text: string; urgent: boolean } | null) {
+    if (!taken.length) return;
+    const got = cur ? taken.find((id) => cur.items.includes(id)) : undefined;
+    if (got && cur) {
+      this.think(s, this.rng.pick([`Finally. ${itemName(got)}.`, `There it is. ${itemName(got)}.`, `${itemName(got)}! That's one thing off the list.`]));
+      return;
+    }
+    // something notable that wasn't on the list
+    const a = s.ambition?.kind;
+    const knowsCar = (p: string) => Object.keys(s.mem.cars).some((k) => { const v = this.vehicles.find((x) => x.id === +k); return v && !v.ruined && !v.parts[p as PartId]; });
+    for (const id of taken) {
+      const d = ITEM_BY_ID[id];
+      if (!d) continue;
+      let idea = '';
+      if (d.cat === 'part' && a !== 'mechanic' && knowsCar(id)) idea = `A ${itemName(id).toLowerCase()}… that car I saw needs one of these.`;
+      else if ((id === 'axe' || id === 'handsaw' || id === 'codelock') && a !== 'builder' && s.home < 0) idea = `${itemName(id)}. I could build something with this.`;
+      else if (GUNS[id] && !cur?.items.includes(id)) idea = cur ? `Came for ${cur.text}, found a ${itemName(id)}. I'll take it.` : `A ${itemName(id)}. Now we're talking.`;
+      else if (d.cat === 'backpack' && cur && !cur.items.includes(id)) idea = `Wasn't looking for a bag, but this'll do.`;
+      if (!idea) continue;
+      this.think(s, idea);
+      if (d.cat === 'part' || id === 'axe' || id === 'handsaw' || id === 'codelock') {
+        s.lucky = id;
+        s.nextAmbitionCheck = Math.min(s.nextAmbitionCheck, this.now + 3000);
+      }
+      return;
+    }
   }
 
   homeOf(s: Survivor): Base | null {
@@ -3309,7 +3438,8 @@ export class Sim {
     if (a?.kind === 'builder') {
       let home = h;
       // pick the spot as soon as they have something to start with; the rest gets scavenged along the way
-      if (!home && (this.canChop(s) || this.nailsLeft(s) || this.has(s, (id) => id === 'handsaw' || id === 'hammer')) && this.dark < 0.6) home = this.foundBase(s);
+      // the tools come first: something to fell trees, something to hammer with, a saw for planks
+      if (!home && this.canChop(s) && this.canNail(s) && this.has(s, (id) => id === 'handsaw') && this.dark < 0.6) home = this.foundBase(s);
       if (home) {
         const st = this.nextBuildStep(s, home, mk);
         if (st) out.push(st);
@@ -3546,7 +3676,7 @@ export class Sim {
     for (const s of this.survivors) {
       Object.assign(s, {
         convo: 0, group: 0, home: -1, car: -1, inCar: -1, hauling: false, goal: null, path: [], pathI: 0, needPath: false, combat: null,
-        plot: undefined, ambition: null, resume: null, alive: true, health: 100, food: 70, water: 70, energy: 90, fear: 0.3, morale: 0.5,
+        plot: undefined, ambition: null, resume: null, onHold: undefined, lucky: undefined, alive: true, health: 100, food: 70, water: 70, energy: 90, fear: 0.3, morale: 0.5,
         warmth: 60, wet: 0, bleeding: 0, infection: 0, lifeStart: this.gameTime, busyUntil: 0, busyLabel: '', aware: {}, zSeen: [],
         nextAmbitionCheck: this.now + this.rng.range(5000, 20000), betrayedBy: -1, lines: [],
       });

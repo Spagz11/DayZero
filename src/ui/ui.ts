@@ -163,7 +163,9 @@ export class UI {
     const alive = s.alive ? fmtDuration(sim.gameTime - s.lifeStart) : '—';
     const steps = sim.ambitionSteps(s);
     const aim = s.ambition ? `<div class="section"><h4>Aim</h4><div><b>${esc(s.ambition.label)}</b></div>
-      <div class="steps">${steps.map((st) => `<div class="step-row ${st.done ? 'done' : ''}">${st.done ? '✓' : '○'} ${esc(st.text)}</div>`).join('')}</div></div>` : '';
+      ${s.onHold ? `<div class="tag bad">On hold: needs ${({ food: 'food', water: 'water', bandage: 'a bandage', warmth: 'warmth', sleep: 'sleep' } as Record<string, string>)[s.onHold]}</div>` : ''}
+      <div class="steps">${(() => { const nowI = steps.findIndex((x) => !x.done); return steps.map((st, i) => `<div class="step-row ${st.done ? 'done' : ''}">${st.done ? '✓' : i === nowI ? '▶' : '○'} ${i === nowI ? `<b>${esc(st.text)}</b>` : esc(st.text)}</div>`).join(''); })()}</div>
+      ${(() => { const w = sim.currentWant(s); return w ? `<div class="sub">Looking for: ${esc(w.text)}</div>` : ''; })()}</div>` : '';
     const grp = sim.groupOf(s);
     const group = grp ? `<div class="section"><h4>Group</h4><div class="tags">${grp.members.map((id) => {
       const m = sim.survivors[id];
