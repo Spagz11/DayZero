@@ -2744,7 +2744,7 @@ export class Sim {
           { text: 'Find a hammer (or use the hatchet)', done: this.canNail(s), need: ['hammer', 'hatchet'] },
           { text: 'Find a hand saw for planks', done: this.has(s, (id) => id === 'handsaw'), need: ['handsaw'] },
         ];
-        if (!h) return [...tools, { text: 'Pick a spot and found the base', done: false }];
+        if (!h) return [tools[0], tools[1], { text: 'Pick a spot and found the base', done: false }];
         const need = totalNeeds(h);
         return [
           ...tools.filter((t) => !t.done),
@@ -2796,9 +2796,10 @@ export class Sim {
     if (u && !prev) {
       const step = this.ambitionSteps(s).find((x) => !x.done);
       const what = { food: 'food', water: 'water', bandage: 'a bandage', warmth: 'warmth', sleep: 'sleep' }[u];
-      const forget = step?.need ? `Forget the ${wantText(step.need)}. ` : 'That can wait. ';
+      const forget = step?.need ? `Forget the ${wantText(step.need).replace(/(^|, | or )an? /g, '$1')}. ` : 'That can wait. ';
       this.think(s, forget + ({ food: 'I need to eat. Now.', water: 'Water. I need water first.', bandage: 'I\'m bleeding. Stop the bleeding first.', warmth: 'Freezing… get warm or die.', sleep: 'Can\'t keep my eyes open.' }[u]));
-      this.addLog('event', [s.id], `${s.first} puts their plan on hold: they need ${what}.`);
+      const g = s.goal;
+      if (g && ['work', 'repair', 'refuel', 'drive', 'ambush', 'overwatch', 'hunt', 'holdout'].includes(g.kind)) this.addLog('event', [s.id], `${s.first} drops what they're doing (${g.label.charAt(0).toLowerCase() + g.label.slice(1)}): they need ${what}.`);
     } else if (!u && prev) {
       this.think(s, this.rng.pick(['Better. Back to it.', 'Right. Where was I?', 'Okay. Back to the plan.']));
     }
@@ -3439,7 +3440,7 @@ export class Sim {
       let home = h;
       // pick the spot as soon as they have something to start with; the rest gets scavenged along the way
       // the tools come first: something to fell trees, something to hammer with, a saw for planks
-      if (!home && this.canChop(s) && this.canNail(s) && this.has(s, (id) => id === 'handsaw') && this.dark < 0.6) home = this.foundBase(s);
+      if (!home && this.canChop(s) && this.canNail(s) && this.dark < 0.6) home = this.foundBase(s);
       if (home) {
         const st = this.nextBuildStep(s, home, mk);
         if (st) out.push(st);
